@@ -130,6 +130,9 @@ class MusiViewModel(application: Application) : AndroidViewModel(application) {
         PredictEngine.analyze(t, v, s, tel)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    private val _isSessionActive = MutableStateFlow(false)
+    val isSessionActive: StateFlow<Boolean> = _isSessionActive.asStateFlow()
+
     private val voiceEngine = VoiceEngine(
         context = appContext,
         onListeningStateChanged = { listening ->
@@ -150,9 +153,7 @@ class MusiViewModel(application: Application) : AndroidViewModel(application) {
             _toastMessage.value = msg
             _coreState.value = restingCoreState()
         },
-        shouldAutoRestartWakeLoop = {
-            settings.value.wakePhraseEnabled && !settings.value.privacyPaused && !settings.value.isSpeechSuppressed
-        },
+        isSessionActive = { _isSessionActive.value && !settings.value.privacyPaused },
         isQuietSuppressed = { settings.value.isSpeechSuppressed }
     )
 
@@ -203,29 +204,37 @@ class MusiViewModel(application: Application) : AndroidViewModel(application) {
         _coreState.value = restingCoreState()
     }
 
-    fun startSingleVoiceListen() {
+    fun startAssistantSession() {
         if (settings.value.privacyPaused) {
             _toastMessage.value = "Privacy Pause is active. Resume observation first."
             return
         }
+        _isSessionActive.value = true
+        updateSettings { it.copy(wakePhraseEnabled = true) }
         voiceEngine.playTone("wake", settings.value.audioTactility)
         voiceEngine.startListening(settings.value.voiceLocale)
+        _toastMessage.value = "START mode ON • Mic stays active until you tap STOP."
     }
 
-    fun stopVoiceListen() {
+    fun stopAssistantSession() {
+        _isSessionActive.value = false
+        updateSettings { it.copy(wakePhraseEnabled = false) }
         voiceEngine.stopListening()
+        voiceEngine.stopSpeaking()
+        characterVoicePlayer.stop()
         _coreState.value = restingCoreState()
     }
 
+    fun startSingleVoiceListen() {
+        startAssistantSession()
+    }
+
+    fun stopVoiceListen() {
+        stopAssistantSession()
+    }
+
     fun toggleWakeWordLoop(enabled: Boolean) {
-        updateSettings { it.copy(wakePhraseEnabled = enabled) }
-        if (enabled && !settings.value.privacyPaused) {
-            voiceEngine.playTone("wake", settings.value.audioTactility)
-            voiceEngine.startListening(settings.value.voiceLocale)
-            _toastMessage.value = "Hey Moseur listening active while app is open."
-        } else {
-            voiceEngine.stopListening()
-        }
+        if (enabled) startAssistantSession() else stopAssistantSession()
     }
 
     fun onForegroundStateChanged(inForeground: Boolean, hasMicPermission: Boolean) {
@@ -233,6 +242,11 @@ class MusiViewModel(application: Application) : AndroidViewModel(application) {
         if (inForeground) {
             voiceEngine.resumeFromBackground()
         } else {
+            // Stop foreground mic session cleanly when user leaves/closes the app
+            if (_isSessionActive.value) {
+                _isSessionActive.value = false
+                updateSettings { it.copy(wakePhraseEnabled = false) }
+            }
             voiceEngine.pauseForBackground()
         }
     }
@@ -242,30 +256,13 @@ class MusiViewModel(application: Application) : AndroidViewModel(application) {
             .filter { it.isNotBlank() }
 
     private fun handleVoiceTranscript(transcript: String) {
-        val cfg = settings.value
-        val wakes = customWakeList()
-        val now = System.currentTimeMillis()
-        val inFollowUp = now < followUpWindowUntilMs
-        val hasWake = CortexCommandRouter.hasWakePhrase(transcript, wakes)
-
-        if (cfg.wakePhraseEnabled && !hasWake && !inFollowUp) {
-            _partialTranscript.value = "Heard: \"${transcript.take(36)}\" (say \"${cfg.assistantName}…\")"
-            voiceEngine.restartWakeLoopIfNeeded(2500L)
-            return
-        }
-
-        val cleaned = CortexCommandRouter.stripWakePhrase(transcript, wakes)
+        val cleaned = transcript.trim()
         if (cleaned.isBlank()) {
-            followUpWindowUntilMs = System.currentTimeMillis() + 10_000L
-            val reply = if (cfg.voiceLocale.languageTag.startsWith("bn")) "হ্যাঁ, বলুন!" else "Yes, I'm listening."
-            _partialTranscript.value = reply
-            voiceEngine.playTone("wake", cfg.audioTactility)
-            speakWithPreferredVoice(reply, listenOnceAfter = true)
+            voiceEngine.resumeSessionListening(600L)
             return
         }
-
-        followUpWindowUntilMs = System.currentTimeMillis() + 10_000L
-        submitCommand(transcript, fromVoice = true)
+        // In active START session mode, execute EVERY spoken command directly (no wake word required!)
+        submitCommand(cleaned, fromVoice = true)
     }
 
     fun startBackgroundWakeService() {
@@ -299,10 +296,10 @@ class MusiViewModel(application: Application) : AndroidViewModel(application) {
         speakWithPreferredVoice(sample, showErrors = true)
     }
 
-    private fun speakWithPreferredVoice(text: String, showErrors: Boolean = false, listenOnceAfter: Boolean = false) {
+    private fun speakWithPreferredVoice(text: String, showErrors: Boolean = false) {
         val cfg = settings.value
         if (cfg.isSpeechSuppressed) {
-            if (listenOnceAfter) voiceEngine.armOneFollowUpTurn()
+            voiceEngine.resumeSessionListening(500L)
             return
         }
         if (cfg.voiceProvider != "PHONE_TTS" && cfg.customVoiceApiKey.isNotBlank() && cfg.customVoiceId.isNotBlank()) {
@@ -315,18 +312,21 @@ class MusiViewModel(application: Application) : AndroidViewModel(application) {
                     apiKey = cfg.customVoiceApiKey,
                     voiceId = cfg.customVoiceId
                 )
-                res.onFailure { err ->
+                res.onSuccess {
+                    voiceEngine.resumeSessionListening(700L)
+                }.onFailure { err ->
                     if (showErrors) _toastMessage.value = "Custom voice error: ${err.localizedMessage}. Falling back to phone voice."
-                    voiceEngine.speak(text, listenOnceAfter = listenOnceAfter)
+                    voiceEngine.speak(text)
                 }
             }
         } else {
-            voiceEngine.speak(text, listenOnceAfter = listenOnceAfter)
+            voiceEngine.speak(text)
         }
     }
 
     fun emergencyStop() {
         lastCommandJob?.cancel()
+        _isSessionActive.value = false
         voiceEngine.emergencyStop()
         characterVoicePlayer.stop()
         MoseurWakeService.stop(appContext)
@@ -341,9 +341,9 @@ class MusiViewModel(application: Application) : AndroidViewModel(application) {
                 target = "Voice / Queue",
                 stateName = TaskExecutionState.CANCELLED.name,
                 permissionNote = "Owner Override",
-                evidence = "SpeechRecognizer stopped, TTS silenced, pending actions cleared."
+                evidence = "Session stopped, TTS silenced, pending actions cleared."
             )
-            _toastMessage.value = "Emergency Stop: voice and pending actions halted."
+            _toastMessage.value = "STOP: Mic session and pending actions halted."
         }
     }
 
@@ -507,13 +507,26 @@ class MusiViewModel(application: Application) : AndroidViewModel(application) {
                 openMasterSpecSheet()
                 recordVerified("MASTER_SPEC", "Blueprint", "Opened the converted Hey Moseur Mobile Master Specification.", "Loaded asset markdown", triggerText)
             }
+            is ParsedCommand.StopSession -> {
+                stopAssistantSession()
+                repository.addMessage(
+                    sender = "MUSI",
+                    text = "Listening stopped. Tap START anytime to continue.",
+                    pathLabel = "FAST_PATH",
+                    taskState = TaskExecutionState.SUCCEEDED.name
+                )
+            }
             is ParsedCommand.LocalIdentity -> {
                 val name = settings.value.assistantName.ifBlank { "Moseur" }
                 val creator = settings.value.creatorName.ifBlank { "Moseur Rahaman Mondal" }
                 val lower = triggerText.lowercase()
-                val isBanglish = lower.containsAny("tomke", "tomake", "banaya", "baniye", "tomar", "tumi", "malik")
+                val isBanglish = lower.containsAny("tomke", "tomake", "banaya", "baniye", "tomar", "tumi", "malik", "korte")
                 val isBengaliScript = triggerText.any { it in '\u0980'..'\u09FF' }
                 val reply = when {
+                    command.kind == "capabilities" && isBengaliScript ->
+                        "আমি $name! আমি টর্চ অন/অফ, WhatsApp ও WhatsApp Business খোলা ও চ্যাট/মেসেজ ড্রাফট, YouTube গান চালানো, অ্যালার্ম/টাইমার, ব্যাটারি চেক, Accessibility চালু থাকলে Home/Back/Screenshot/Scroll/Tap, এবং AI প্রশ্নের উত্তর দিতে পারি।"
+                    command.kind == "capabilities" ->
+                        "I am $name! I can control Flashlight, open WhatsApp & WhatsApp Business (auto-search chats & draft messages with Accessibility), play YouTube Music, set Alarms/Timers, check Battery/Storage, run Home/Back/Screenshot/Scroll/Tap, and answer AI questions."
                     command.kind == "creator" && isBengaliScript ->
                         "আমাকে $creator বানিয়েছেন।"
                     command.kind == "creator" && isBanglish ->
@@ -527,21 +540,26 @@ class MusiViewModel(application: Application) : AndroidViewModel(application) {
                     else ->
                         "I am $name, your personal Android voice assistant, created by $creator."
                 }
-                recordVerified("IDENTITY", creator, reply, "Local creator identity reply", triggerText)
+                recordVerified("IDENTITY", creator, reply, "Local identity/capabilities reply", triggerText)
             }
             is ParsedCommand.DeepAiQuery -> {
                 _coreState.value = if (settings.value.opticalStyle == OpticalStyle.SHARINGAN) OpticalCoreState.ADVANCED else OpticalCoreState.THINKING
+                val cfg = settings.value
                 val historyPairs = messages.value
                     .filter { !it.isPlaceholderAi && it.taskState != TaskExecutionState.FAILED.name && it.text.isNotBlank() }
                     .takeLast(8)
                     .map { it.sender to it.text }
                 val reply = aiRepository.respond(
                     prompt = command.prompt,
-                    locale = settings.value.voiceLocale,
-                    assistantName = settings.value.assistantName,
-                    creatorName = settings.value.creatorName,
-                    customPersona = settings.value.customPersona,
+                    locale = cfg.voiceLocale,
+                    assistantName = cfg.assistantName,
+                    creatorName = cfg.creatorName,
+                    customPersona = cfg.customPersona,
                     history = historyPairs,
+                    aiProvider = cfg.aiProvider,
+                    customAiEndpoint = cfg.customAiEndpoint,
+                    customAiModel = cfg.customAiModel,
+                    customAiApiKey = cfg.customAiApiKey,
                     onStreamDelta = { partial -> _partialTranscript.value = partial.takeLast(120) }
                 )
                 _partialTranscript.value = ""
@@ -555,13 +573,13 @@ class MusiViewModel(application: Application) : AndroidViewModel(application) {
                 repository.logAudit(
                     triggerText = triggerText,
                     actionName = "AI_QUERY",
-                    target = if (reply.isError) "Gemini Error" else "Gemini AI",
+                    target = if (reply.isError) reply.sourceLabel else reply.sourceLabel,
                     stateName = if (reply.isError) TaskExecutionState.FAILED.name else TaskExecutionState.SUCCEEDED.name,
-                    permissionNote = "Firebase App Check",
-                    evidence = if (reply.isError) reply.text.take(80) else "Live Gemini reply"
+                    permissionNote = if (cfg.aiProvider == "OPENAI_COMPAT") "Owner Custom AI API" else "Firebase App Check",
+                    evidence = if (reply.isError) reply.text.take(90) else "Live AI reply"
                 )
-                if (!reply.isError) speakWithPreferredVoice(reply.text)
-                delay(700L)
+                if (!reply.isError) speakWithPreferredVoice(reply.text) else voiceEngine.resumeSessionListening(900L)
+                delay(600L)
                 _coreState.value = restingCoreState()
             }
             else -> {
@@ -857,7 +875,21 @@ class MusiViewModel(application: Application) : AndroidViewModel(application) {
             ConnectorHealth("Background Wake Service", "Always-On Voice", if (isBackgroundWakeRunning.value) ConnectorState.ACTIVE else ConnectorState.READY_VIA_INTENT, "Android 14+ foreground microphone service with Stop notification"),
             ConnectorHealth("Accessibility Control", "Full Phone Control", if (isAccessibilityEnabled.value) ConnectorState.ACTIVE else ConnectorState.NEEDS_PERMISSION, "Home, Back, Recents, Screenshot, Lock, Scroll & Tap-by-Text"),
             ConnectorHealth("Custom Character Voice API", "Voice Clone / TTS", if (settings.value.voiceProvider != "PHONE_TTS" && settings.value.customVoiceApiKey.isNotBlank()) ConnectorState.ACTIVE else ConnectorState.NOT_CONFIGURED, "Owner-supplied ElevenLabs or OpenAI-compatible Voice ID"),
-            ConnectorHealth("Gemini AI Logic", "Cloud AI", ConnectorState.ACTIVE, "Live Gemini 4 Hydrogen + 3.5 Flash-Lite via Firebase App Check"),
+            ConnectorHealth(
+                "AI Brain",
+                "Cloud AI",
+                when {
+                    settings.value.aiProvider == "OPENAI_COMPAT" && settings.value.customAiApiKey.isNotBlank() -> ConnectorState.ACTIVE
+                    aiRepository.isFirebaseInitialized() -> ConnectorState.ACTIVE
+                    else -> ConnectorState.NEEDS_PERMISSION
+                },
+                when {
+                    settings.value.aiProvider == "OPENAI_COMPAT" && settings.value.customAiApiKey.isNotBlank() ->
+                        "Custom API active (${settings.value.customAiModel})"
+                    aiRepository.isFirebaseInitialized() -> "Live Gemini via Firebase AI Logic"
+                    else -> "Push app/google-services.json OR add OpenRouter/Groq key in Routine"
+                }
+            ),
             ConnectorHealth("Firestore Cloud Sync", "Cloud Sync", ConnectorState.NOT_CONFIGURED, "Local Room database active (no sign-in required)"),
             ConnectorHealth("Gmail / Calendar API", "Google Workspace", ConnectorState.NOT_CONFIGURED, "Email/Calendar drafts work via local Android Intents"),
             ConnectorHealth("YouTube / vidIQ / GitHub", "Creator APIs", ConnectorState.NOT_CONFIGURED, "OAuth connectors not yet connected")

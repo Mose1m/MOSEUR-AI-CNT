@@ -52,6 +52,7 @@ class DeviceController(private val context: Context) {
             is ParsedCommand.AccessibilityAction -> runAccessibilityAction(command.action)
             is ParsedCommand.TapOnScreen -> runTapOnScreen(command.query)
             is ParsedCommand.PlayYouTubeMusic -> playYouTubeMusic(command.query)
+            is ParsedCommand.OpenWhatsAppChat -> openWhatsAppChat(command.contactOrPhone, command.message, command.preferBusiness)
             else -> ExecutionResult(
                 actionName = "NOOP",
                 target = "Local",
@@ -292,6 +293,66 @@ class DeviceController(private val context: Context) {
             }
         }
         return searchYouTube(q)
+    }
+
+    private fun openWhatsAppChat(contactOrPhone: String, message: String, preferBusiness: Boolean): ExecutionResult {
+        val pm = context.packageManager
+        val candidates = if (preferBusiness) {
+            listOf("com.whatsapp.w4b", "com.whatsapp")
+        } else {
+            listOf("com.whatsapp", "com.whatsapp.w4b")
+        }
+        val installedPkg = candidates.firstOrNull { pm.getLaunchIntentForPackage(it) != null }
+        val appLabel = if (installedPkg == "com.whatsapp.w4b") "WhatsApp Business" else "WhatsApp"
+
+        if (installedPkg == null) {
+            return ExecutionResult(
+                actionName = "WHATSAPP_CHAT",
+                target = if (preferBusiness) "WhatsApp Business" else "WhatsApp",
+                state = TaskExecutionState.BLOCKED,
+                spokenReply = "Neither WhatsApp Business nor WhatsApp is installed on this phone.",
+                evidence = "No launch intent for com.whatsapp / com.whatsapp.w4b"
+            )
+        }
+
+        val digits = contactOrPhone.filter { it.isDigit() || it == '+' }
+        if (digits.length >= 8) {
+            val encodedMsg = if (message.isNotBlank()) "&text=${Uri.encode(message)}" else ""
+            val url = "https://api.whatsapp.com/send?phone=${digits.removePrefix("+")}$encodedMsg"
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                setPackage(installedPkg)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            return launchIntent(intent, "WHATSAPP_CHAT", "$appLabel • $digits", "Opening chat with $digits in $appLabel.")
+        }
+
+        val launch = pm.getLaunchIntentForPackage(installedPkg)!!.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val launchRes = launchIntent(launch, "WHATSAPP_CHAT", "$appLabel • $contactOrPhone", "Opening $appLabel…")
+        if (launchRes.state == TaskExecutionState.SUCCEEDED && contactOrPhone.isNotBlank()) {
+            val acc = MoseurAccessibilityService.getInstance()
+            if (acc != null) {
+                acc.automateWhatsAppChat(contactOrPhone, message)
+                val msgNote = if (message.isNotBlank()) " and drafting '$message'" else ""
+                return ExecutionResult(
+                    actionName = "WHATSAPP_CHAT",
+                    target = "$appLabel • $contactOrPhone",
+                    state = TaskExecutionState.SUCCEEDED,
+                    spokenReply = "Opening $appLabel, searching for $contactOrPhone$msgNote.",
+                    evidence = "Accessibility automation triggered on $installedPkg"
+                )
+            } else {
+                return ExecutionResult(
+                    actionName = "WHATSAPP_CHAT",
+                    target = "$appLabel • $contactOrPhone",
+                    state = TaskExecutionState.SUCCEEDED,
+                    spokenReply = "Opened $appLabel. Enable Accessibility Control in System tab to auto-open chat for $contactOrPhone.",
+                    evidence = "Launched $installedPkg (Accessibility off)"
+                )
+            }
+        }
+        return launchRes
     }
 
     private fun runAccessibilityAction(action: String): ExecutionResult {

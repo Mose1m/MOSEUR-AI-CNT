@@ -59,7 +59,11 @@ class PreferencesStore(context: Context) {
             selectedTtsVoiceName = prefs.getString("tts_voice_name", "") ?: "",
             customVoiceApiKey = prefs.getString("custom_voice_api_key", "") ?: "",
             customVoiceId = prefs.getString("custom_voice_id", "") ?: "",
-            customVoiceEndpoint = prefs.getString("custom_voice_endpoint", "") ?: ""
+            customVoiceEndpoint = prefs.getString("custom_voice_endpoint", "") ?: "",
+            aiProvider = prefs.getString("ai_provider", "FIREBASE_GEMINI") ?: "FIREBASE_GEMINI",
+            customAiEndpoint = prefs.getString("custom_ai_endpoint", "https://openrouter.ai/api/v1") ?: "https://openrouter.ai/api/v1",
+            customAiModel = prefs.getString("custom_ai_model", "openai/gpt-4o-mini") ?: "openai/gpt-4o-mini",
+            customAiApiKey = prefs.getString("custom_ai_api_key", "") ?: ""
         )
     }
 
@@ -96,6 +100,10 @@ class PreferencesStore(context: Context) {
             .putString("custom_voice_api_key", next.customVoiceApiKey)
             .putString("custom_voice_id", next.customVoiceId)
             .putString("custom_voice_endpoint", next.customVoiceEndpoint)
+            .putString("ai_provider", next.aiProvider)
+            .putString("custom_ai_endpoint", next.customAiEndpoint)
+            .putString("custom_ai_model", next.customAiModel)
+            .putString("custom_ai_api_key", next.customAiApiKey)
             .apply()
     }
 

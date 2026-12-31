@@ -246,6 +246,10 @@ class MoseurWakeService : Service(), TextToSpeech.OnInitListener {
 
         val parsed = CortexCommandRouter.parse(cleaned, wakes)
         when (parsed) {
+            is ParsedCommand.StopSession -> {
+                stopping = true
+                stopSelf()
+            }
             is ParsedCommand.DeepAiQuery -> {
                 updateNotification("Thinking: \"${cleaned.take(36)}\"")
                 serviceScope.launch {
@@ -254,7 +258,11 @@ class MoseurWakeService : Service(), TextToSpeech.OnInitListener {
                         locale = cfg.voiceLocale,
                         assistantName = cfg.assistantName,
                         creatorName = creator,
-                        customPersona = cfg.customPersona
+                        customPersona = cfg.customPersona,
+                        aiProvider = cfg.aiProvider,
+                        customAiEndpoint = cfg.customAiEndpoint,
+                        customAiModel = cfg.customAiModel,
+                        customAiApiKey = cfg.customAiApiKey
                     )
                     updateNotification("Last: ${reply.text.take(64)}")
                     speakReply(reply.text)
@@ -273,10 +281,10 @@ class MoseurWakeService : Service(), TextToSpeech.OnInitListener {
                 speakReply(reply)
             }
             is ParsedCommand.LocalIdentity -> {
-                val reply = if (parsed.kind == "creator") {
-                    "আমাকে $creator বানিয়েছেন।"
-                } else {
-                    "আমি ${cfg.assistantName}, আমাকে $creator বানিয়েছেন।"
+                val reply = when (parsed.kind) {
+                    "creator" -> "আমাকে $creator বানিয়েছেন।"
+                    "capabilities" -> "আমি ${cfg.assistantName}, টর্চ, WhatsApp Business চ্যাট, YouTube মিউজিক, অ্যালার্ম ও AI প্রশ্নের উত্তর দিতে পারি।"
+                    else -> "আমি ${cfg.assistantName}, আমাকে $creator বানিয়েছেন।"
                 }
                 updateNotification("Last: $reply")
                 speakReply(reply)

@@ -7,8 +7,8 @@ object CortexCommandRouter {
 
     private val DEFAULT_WAKE_PREFIXES = listOf(
         "hey moseur", "he moseur", "hi moseur", "hello moseur", "ok moseur", "okay moseur",
-        "hey moser", "hey mozer", "hey mosaur", "hey mosor", "hey moshur", "hey muchi",
-        "moseur", "moser", "mozer", "mosaur", "mosor", "moshur", "muchi", "musi",
+        "hey moser", "hey mozer", "hey mosaur", "hey mosor", "hey moshur", "hey muchi", "hey machi",
+        "moseur", "moser", "mozer", "mosaur", "mosor", "moshur", "muchi", "machi", "musi",
         "হে মোসৌর", "হে মসৌর", "হেই মোসৌর", "ও মোসৌর", "মোসৌর", "মসৌর",
         "হে মোসিউর", "হে মসিউর", "হেই মোসিউর", "মোসিউর", "মসিউর", "মোসেউর", "মোসুর", "মৌসুর",
         "হে মুচি", "মুচি",
@@ -72,6 +72,22 @@ object CortexCommandRouter {
             return ParsedCommand.LocalIdentity("creator")
         }
 
+        // Stop continuous session voice command
+        if (lower.containsAny("stop listening", "turn off mic", "stop mic", "মাইক বন্ধ", "লিসেনিং বন্ধ", "স্টপ করো", "থামো")) {
+            return ParsedCommand.StopSession
+        }
+
+        // Capabilities / "what can you do" / "তুমি কি কি করতে পারবে"
+        if (lower.containsAny(
+                "what can you do", "your features", "help me", "what do you do",
+                "tumi ki ki korte parbe", "ki ki korte paro",
+                "তুমি কি কি করতে পারবে", "তুমি কী কী করতে পারবে", "তুমি কি করতে পারো", "কী কী করতে পারো",
+                "तुम क्या कर सकते हो"
+            )
+        ) {
+            return ParsedCommand.LocalIdentity("capabilities")
+        }
+
         // Assistant self identity
         if (lower.containsAny(
                 "who are you", "what is your name", "your name",
@@ -126,11 +142,11 @@ object CortexCommandRouter {
             return ParsedCommand.OpenMasterSpec
         }
 
-        // Torch / Flashlight
-        if (lower.containsAny("torch", "flashlight", "flash light", "ফ্ল্যাশলাইট", "লাইট", "টর্চ", "टॉर्च", "फ्लैशलाइट")) {
+        // Torch / Flashlight (includes Bangla ASR alias "কানন টাচ" for "turn on torch")
+        if (lower.containsAny("torch", "flashlight", "flash light", "কানন টাচ", "ফ্ল্যাশলাইট", "লাইট", "টর্চ", "টচ", "टॉर्च", "फ्लैशलाइट")) {
             return when {
                 lower.containsAny("off", "band", "stop", "বন্ধ", "অফ", "ऑफ", "बंद") -> ParsedCommand.SetTorch(false)
-                lower.containsAny("on", "chalu", "jala", "অন", "চালু", "ऑन", "जलाओ") -> ParsedCommand.SetTorch(true)
+                lower.containsAny("on", "chalu", "jala", "কানন", "অন", "চালু", "ऑन", "जलाओ") -> ParsedCommand.SetTorch(true)
                 else -> ParsedCommand.ToggleTorch()
             }
         }
@@ -238,16 +254,47 @@ object CortexCommandRouter {
             return ParsedCommand.OpenCamera
         }
 
+        // WhatsApp Business & WhatsApp (Open chat / message / launch app)
+        val mentionsWhatsApp = lower.containsAny(
+            "whatsapp", "what's app", "whats app", "হোয়াটসঅ্যাপ", "হোয়াটসঅ্যাপ", "হোয়াটস অ্যাপ", "হোয়াটস অ্যাপ"
+        )
+        if (mentionsWhatsApp) {
+            val preferBusiness = lower.containsAny("business", "w4b", "বিজনেস", "বিসনেস", "ব্যবসা")
+            val wantsChat = lower.containsAny("chat", "message", "send", "msg", "চ্যাট", "মেসেজ", "ম্যাসেজ", "লিখো", "পাঠাও")
+            if (wantsChat) {
+                var afterChat = text
+                    .replace(Regex("(?i)(open|and|the|on|in|to|with|for|whatsapp|whats app|what's app|business|chat|message|send|msg|ওপেন|অ্যান্ড|এন্ড|চ্যাট|অন|মেসেজ|ম্যাসেজ|হোয়াটসঅ্যাপ|হোয়াটসঅ্যাপ|হোয়াটস অ্যাপ|হোয়াটস অ্যাপ|বিজনেস|বিসনেস)"), " ")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                var messageBody = ""
+                val msgSplit = Regex("(?i)\\b(saying|say|bole|text|বলে|মেসেজ)\\b").find(text)
+                if (msgSplit != null) {
+                    val tail = text.substring(msgSplit.range.last + 1).trim()
+                    if (tail.isNotBlank()) {
+                        messageBody = tail
+                        afterChat = afterChat.replace(tail, "").trim()
+                    }
+                }
+                if (afterChat.isNotBlank()) {
+                    return ParsedCommand.OpenWhatsAppChat(afterChat, messageBody, preferBusiness)
+                }
+            }
+            return if (preferBusiness) {
+                ParsedCommand.OpenApp("WhatsApp Business", listOf("com.whatsapp.w4b", "com.whatsapp"))
+            } else {
+                ParsedCommand.OpenApp("WhatsApp", listOf("com.whatsapp", "com.whatsapp.w4b"))
+            }
+        }
+
         // Open known apps (EN / Bengali transliterated / Hinglish / HI)
         if (lower.containsAny("open", "launch", "kholo", "ওপেন", "খোলো", "খুলুন", "खोलो")) {
             val appLookup = listOf(
+                "youtube music" to listOf("com.google.android.apps.youtube.music"),
                 "youtube" to listOf("com.google.android.youtube"),
                 "ইউটিউব" to listOf("com.google.android.youtube"),
                 "chrome" to listOf("com.android.chrome"),
                 "ক্রোম" to listOf("com.android.chrome"),
                 "browser" to listOf("com.android.chrome"),
-                "whatsapp" to listOf("com.whatsapp"),
-                "হোয়াটসঅ্যাপ" to listOf("com.whatsapp"),
                 "spotify" to listOf("com.spotify.music"),
                 "স্পটিফাই" to listOf("com.spotify.music"),
                 "maps" to listOf("com.google.android.apps.maps"),
@@ -263,14 +310,16 @@ object CortexCommandRouter {
                 "ফেসবুক" to listOf("com.facebook.katana", "com.facebook.lite"),
                 "telegram" to listOf("org.telegram.messenger"),
                 "টেলিগ্রাম" to listOf("org.telegram.messenger"),
-                "youtube music" to listOf("com.google.android.apps.youtube.music")
+                "snapchat" to listOf("com.snapchat.android"),
+                "phonepe" to listOf("com.phonepe.app"),
+                "gpay" to listOf("com.google.android.apps.nbu.paisa.user"),
+                "paytm" to listOf("net.one97.paytm")
             )
             for ((keyword, pkgs) in appLookup) {
                 if (lower.contains(keyword)) {
                     val pretty = when (keyword) {
                         "ইউটিউব" -> "YouTube"
                         "ক্রোম" -> "Chrome"
-                        "হোয়াটসঅ্যাপ" -> "WhatsApp"
                         "স্পটিফাই" -> "Spotify"
                         "ম্যাপ" -> "Maps"
                         "জিমেইল" -> "Gmail"

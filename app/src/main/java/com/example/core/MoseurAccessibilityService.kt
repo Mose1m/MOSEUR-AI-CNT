@@ -89,6 +89,81 @@ class MoseurAccessibilityService : AccessibilityService() {
         return false
     }
 
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
+    fun automateWhatsAppChat(contactName: String, message: String) {
+        val target = contactName.trim()
+        if (target.isBlank()) return
+        // Step 1: Wait for WhatsApp/WhatsApp Business UI, then tap Search icon/bar
+        mainHandler.postDelayed({
+            val root = rootInActiveWindow ?: return@postDelayed
+            val searchNode = findClickableNodeByTokens(root, listOf("search", "খুঁজুন", "অনুসন্ধান", "chat"))
+            if (searchNode != null) {
+                searchNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            }
+            // Step 2: Type contact name into the search input
+            mainHandler.postDelayed({
+                val inputRoot = rootInActiveWindow ?: return@postDelayed
+                val editable = findEditableNode(inputRoot)
+                if (editable != null) {
+                    val args = android.os.Bundle().apply {
+                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, target)
+                    }
+                    editable.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                    editable.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                }
+                // Step 3: Tap matching chat row
+                mainHandler.postDelayed({
+                    val resultsRoot = rootInActiveWindow ?: return@postDelayed
+                    val row = findClickableNode(resultsRoot, target.lowercase())
+                    row?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    // Step 4: If user also dictated a message, fill composer safely (leave Send to owner)
+                    if (message.isNotBlank()) {
+                        mainHandler.postDelayed({
+                            val chatRoot = rootInActiveWindow ?: return@postDelayed
+                            val msgBox = findEditableNode(chatRoot)
+                            if (msgBox != null) {
+                                val args = android.os.Bundle().apply {
+                                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, message.trim())
+                                }
+                                msgBox.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                            }
+                        }, 900L)
+                    }
+                }, 1100L)
+            }, 650L)
+        }, 1200L)
+    }
+
+    private fun findEditableNode(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        if (node == null) return null
+        if (node.isEditable && node.className?.toString()?.contains("EditText") == true) return node
+        for (i in 0 until node.childCount) {
+            val found = findEditableNode(node.getChild(i))
+            if (found != null) return found
+        }
+        return null
+    }
+
+    private fun findClickableNodeByTokens(node: AccessibilityNodeInfo?, tokens: List<String>): AccessibilityNodeInfo? {
+        if (node == null) return null
+        val text = node.text?.toString()?.lowercase().orEmpty()
+        val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
+        val id = node.viewIdResourceName?.lowercase().orEmpty()
+        if (tokens.any { text.contains(it) || desc.contains(it) || id.contains("menuitem_search") || id.contains("search_src_text") }) {
+            var current: AccessibilityNodeInfo? = node
+            while (current != null) {
+                if (current.isClickable || current.isEditable) return current
+                current = current.parent
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val found = findClickableNodeByTokens(node.getChild(i), tokens)
+            if (found != null) return found
+        }
+        return null
+    }
+
     private fun findClickableNode(node: AccessibilityNodeInfo?, queryLower: String): AccessibilityNodeInfo? {
         if (node == null) return null
         val text = node.text?.toString()?.lowercase().orEmpty()

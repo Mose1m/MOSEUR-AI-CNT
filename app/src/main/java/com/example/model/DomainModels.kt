@@ -124,7 +124,11 @@ data class MusiSettings(
     val selectedTtsVoiceName: String = "",
     val customVoiceApiKey: String = "",
     val customVoiceId: String = "",
-    val customVoiceEndpoint: String = ""
+    val customVoiceEndpoint: String = "",
+    val aiProvider: String = "FIREBASE_GEMINI", // FIREBASE_GEMINI | OPENAI_COMPAT
+    val customAiEndpoint: String = "https://openrouter.ai/api/v1",
+    val customAiModel: String = "openai/gpt-4o-mini",
+    val customAiApiKey: String = ""
 ) {
     val isSpeechSuppressed: Boolean
         get() = quietMode || recordingMode || dndMode
@@ -200,5 +204,11 @@ sealed interface ParsedCommand {
     data class AccessibilityAction(val action: String) : ParsedCommand
     data class TapOnScreen(val query: String) : ParsedCommand
     data class PlayYouTubeMusic(val query: String) : ParsedCommand
+    data class OpenWhatsAppChat(
+        val contactOrPhone: String,
+        val message: String,
+        val preferBusiness: Boolean
+    ) : ParsedCommand
+    data object StopSession : ParsedCommand
     data class DeepAiQuery(val prompt: String) : ParsedCommand
 }

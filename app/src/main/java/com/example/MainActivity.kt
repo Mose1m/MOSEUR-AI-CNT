@@ -101,6 +101,7 @@ private fun HeyMusiApp(
     val focusRunning by viewModel.focusRunning.collectAsStateWithLifecycle()
     val isBackgroundWakeRunning by viewModel.isBackgroundWakeRunning.collectAsStateWithLifecycle()
     val isAccessibilityEnabled by viewModel.isAccessibilityEnabled.collectAsStateWithLifecycle()
+    val isSessionActive by viewModel.isSessionActive.collectAsStateWithLifecycle()
 
     val tasks by viewModel.tasks.collectAsStateWithLifecycle()
     val videos by viewModel.videos.collectAsStateWithLifecycle()
@@ -160,7 +161,7 @@ private fun HeyMusiApp(
         }
     }
 
-    val connectors = remember(hasMicPermission, hasNotifPermission, isBackgroundWakeRunning, isAccessibilityEnabled, settings.voiceProvider, settings.customVoiceApiKey) {
+    val connectors = remember(hasMicPermission, hasNotifPermission, isBackgroundWakeRunning, isAccessibilityEnabled, settings.voiceProvider, settings.customVoiceApiKey, settings.aiProvider, settings.customAiApiKey) {
         viewModel.buildConnectorHealthList(hasMicPermission, hasNotifPermission)
     }
 
@@ -254,7 +255,8 @@ private fun HeyMusiApp(
                             onSpeakMessage = viewModel::speakMessage,
                             onClearMessages = viewModel::clearChatHistory,
                             onOpenMasterSpec = viewModel::openMasterSpecSheet,
-                            isLiveGeminiEnabled = viewModel.isLiveGeminiEnabled
+                            isLiveGeminiEnabled = viewModel.isLiveGeminiEnabled,
+                            isSessionActive = isSessionActive
                         )
 
                         AppTab.STUDIO -> StudioScreen(

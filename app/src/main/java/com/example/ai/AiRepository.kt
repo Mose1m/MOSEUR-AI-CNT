@@ -7,6 +7,7 @@ import android.net.Uri
 import android.util.Log
 import com.example.model.VoiceLocaleOption
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Content
@@ -24,7 +25,14 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.TimeUnit
 
 private const val TAG = "FirebaseAiRepo"
 private const val PRIMARY_TIMEOUT_MS = 25_000L
@@ -53,6 +61,7 @@ data class AiReply(
 
 interface AiRepository {
     val isLiveGeminiEnabled: Boolean
+    fun isFirebaseInitialized(): Boolean
     suspend fun respond(
         prompt: String,
         locale: VoiceLocaleOption,
@@ -60,6 +69,10 @@ interface AiRepository {
         creatorName: String = "Moseur Rahaman Mondal",
         customPersona: String = "",
         history: List<Pair<String, String>> = emptyList(),
+        aiProvider: String = "FIREBASE_GEMINI",
+        customAiEndpoint: String = "",
+        customAiModel: String = "",
+        customAiApiKey: String = "",
         onStreamDelta: ((String) -> Unit)? = null
     ): AiReply
 
@@ -75,18 +88,31 @@ interface AiRepository {
 }
 
 /**
- * Live Gemini repository backed by Firebase AI Logic (`Firebase.ai`) and App Check.
- * Strictly sanitizes multi-turn chat history and embeds creator identity (Moseur Rahaman Mondal).
+ * Dual-mode AI repository:
+ * 1. Primary: Firebase AI Logic (`Firebase.ai` with `gemini-4-hydrogen` + `gemini-3.5-flash-lite` failover).
+ * 2. Optional ITACHI-style BYO OpenAI-Compatible key (OpenRouter / Groq / OpenAI / custom) entered by the owner inside Settings.
  */
 class FirebaseAiRepository(private val appContext: Context) : AiRepository {
-    override val isLiveGeminiEnabled: Boolean = true
+    override val isLiveGeminiEnabled: Boolean get() = isFirebaseInitialized()
 
-    private fun buildSystemInstruction(
+    private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(35, TimeUnit.SECONDS)
+        .build()
+
+    override fun isFirebaseInitialized(): Boolean {
+        return runCatching {
+            if (FirebaseApp.getApps(appContext).isNotEmpty()) return true
+            FirebaseApp.initializeApp(appContext) != null
+        }.getOrDefault(false)
+    }
+
+    private fun buildSystemText(
         assistantName: String,
         creatorName: String,
         customPersona: String,
         locale: VoiceLocaleOption
-    ): Content {
+    ): String {
         val langHint = when (locale) {
             VoiceLocaleOption.BENGALI -> "Reply naturally in Bengali unless the user speaks another language."
             VoiceLocaleOption.HINDI -> "Reply naturally in Hindi unless the user speaks another language."
@@ -98,21 +124,17 @@ class FirebaseAiRepository(private val appContext: Context) : AiRepository {
         val persona = customPersona.ifBlank {
             "Calm, sharp, loyal mobile voice assistant like Google Assistant."
         }
-        return content {
-            text(
-                "You are $safeName, a personal Android voice assistant. " +
-                    "Your creator and owner is $safeCreator. " +
-                    "If anyone asks who made you, created you, built you, owns you, or developed you " +
-                    "(in Bengali, Banglish like 'tomke k banaya che', Hindi, Hinglish, or English), " +
-                    "ALWAYS answer clearly that $safeCreator created you " +
-                    "(for example, in Banglish: 'Amake $safeCreator baniyechen.', in Bengali: 'আমাকে $safeCreator বানিয়েছেন।'). " +
-                    "Never say Google or OpenAI built you as a persona. " +
-                    "Persona: $persona. " +
-                    "Answer ALL everyday questions accurately, helpfully, and concisely (1 to 3 sentences unless details are requested). " +
-                    "Do not use markdown asterisks because answers are read aloud by Text-to-Speech. " +
-                    langHint
-            )
-        }
+        return "You are $safeName, a personal Android voice assistant. " +
+            "Your creator and owner is $safeCreator. " +
+            "If anyone asks who made you, created you, built you, owns you, or developed you " +
+            "(in Bengali, Banglish like 'tomke k banaya che', Hindi, Hinglish, or English), " +
+            "ALWAYS answer clearly that $safeCreator created you " +
+            "(for example, in Banglish: 'Amake $safeCreator baniyechen.', in Bengali: 'আমাকে $safeCreator বানিয়েছেন।'). " +
+            "Never say Google or OpenAI built you as a persona. " +
+            "Persona: $persona. " +
+            "Answer ALL everyday questions accurately, helpfully, and concisely (1 to 3 sentences unless details are requested). " +
+            "Do not use markdown asterisks because answers are read aloud by Text-to-Speech. " +
+            langHint
     }
 
     private fun createModel(
@@ -139,7 +161,6 @@ class FirebaseAiRepository(private val appContext: Context) : AiRepository {
             if (cleaned.isNotEmpty() && cleaned.last().first == normalizedRole) continue
             cleaned.add(normalizedRole to trimmed.take(600))
         }
-        // Ensure history ends on model turn before calling sendMessageStream(prompt)
         if (cleaned.isNotEmpty() && cleaned.last().first == "user") {
             cleaned.removeAt(cleaned.lastIndex)
         }
@@ -147,9 +168,7 @@ class FirebaseAiRepository(private val appContext: Context) : AiRepository {
     }
 
     private fun isTransientAiFailure(e: Exception): Boolean {
-        if (e is RequestTimeoutException || e is QuotaExceededException) {
-            return true
-        }
+        if (e is RequestTimeoutException || e is QuotaExceededException) return true
         if (e is ServerException) {
             val message = e.message.orEmpty().lowercase()
             if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
@@ -170,16 +189,78 @@ class FirebaseAiRepository(private val appContext: Context) : AiRepository {
             return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
+            Log.w(TAG, "Primary model timed out; falling back", e)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (!isTransientAiFailure(e)) {
-                throw e
-            }
+            if (!isTransientAiFailure(e)) throw e
             Log.w(TAG, "Primary model hit transient error; falling back", e)
         }
         return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
+    }
+
+    private suspend fun respondViaCustomOpenAiCompat(
+        systemText: String,
+        prompt: String,
+        history: List<Pair<String, String>>,
+        endpointBase: String,
+        modelName: String,
+        apiKey: String
+    ): AiReply = withContext(Dispatchers.IO) {
+        val base = endpointBase.trim().trimEnd('/').ifBlank { "https://openrouter.ai/api/v1" }
+        val url = if (base.endsWith("/chat/completions")) base else "$base/chat/completions"
+        val messagesArr = JSONArray()
+        messagesArr.put(JSONObject().put("role", "system").put("content", systemText))
+        history.takeLast(8).forEach { (role, text) ->
+            val r = if (role == "USER") "user" else "assistant"
+            if (text.isNotBlank()) messagesArr.put(JSONObject().put("role", r).put("content", text.take(600)))
+        }
+        messagesArr.put(JSONObject().put("role", "user").put("content", prompt))
+
+        val payload = JSONObject()
+            .put("model", modelName.trim().ifBlank { "openai/gpt-4o-mini" })
+            .put("messages", messagesArr)
+            .toString()
+
+        val request = Request.Builder()
+            .url(url)
+            .addHeader("Authorization", "Bearer ${apiKey.trim()}")
+            .addHeader("Content-Type", "application/json")
+            .post(payload.toRequestBody("application/json".toMediaType()))
+            .build()
+
+        runCatching {
+            httpClient.newCall(request).execute().use { resp ->
+                val bodyStr = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    return@withContext AiReply(
+                        text = "Custom AI API HTTP ${resp.code}: ${resp.message}",
+                        isPlaceholder = false,
+                        sourceLabel = "AI_ERROR",
+                        isError = true
+                    )
+                }
+                val json = JSONObject(bodyStr)
+                val replyText = json.optJSONArray("choices")
+                    ?.optJSONObject(0)
+                    ?.optJSONObject("message")
+                    ?.optString("content")
+                    ?.trim()
+                    .orEmpty()
+                if (replyText.isNotBlank()) {
+                    AiReply(replyText, isPlaceholder = false, sourceLabel = "CUSTOM_AI_LIVE", isError = false)
+                } else {
+                    AiReply("Custom AI returned empty response.", isPlaceholder = false, sourceLabel = "AI_ERROR", isError = true)
+                }
+            }
+        }.getOrElse { e ->
+            AiReply(
+                text = "Custom AI error: ${e.localizedMessage ?: e.javaClass.simpleName}",
+                isPlaceholder = false,
+                sourceLabel = "AI_ERROR",
+                isError = true
+            )
+        }
     }
 
     override suspend fun respond(
@@ -189,10 +270,38 @@ class FirebaseAiRepository(private val appContext: Context) : AiRepository {
         creatorName: String,
         customPersona: String,
         history: List<Pair<String, String>>,
+        aiProvider: String,
+        customAiEndpoint: String,
+        customAiModel: String,
+        customAiApiKey: String,
         onStreamDelta: ((String) -> Unit)?
     ): AiReply {
+        val systemText = buildSystemText(assistantName, creatorName, customPersona, locale)
+
+        // Optional ITACHI-style owner-supplied OpenAI-compatible key (OpenRouter / Groq / OpenAI)
+        if (aiProvider == "OPENAI_COMPAT" && customAiApiKey.isNotBlank()) {
+            return respondViaCustomOpenAiCompat(
+                systemText = systemText,
+                prompt = prompt,
+                history = history,
+                endpointBase = customAiEndpoint,
+                modelName = customAiModel,
+                apiKey = customAiApiKey
+            )
+        }
+
+        // Guard against missing google-services.json in sideloaded GitHub APKs
+        if (!isFirebaseInitialized()) {
+            return AiReply(
+                text = "এই APK-তে Firebase config (google-services.json) পাওয়া যায়নি। সমাধান: (১) GitHub repo-র app/ ফোল্ডারে google-services.json পুশ করে নতুন APK বানান, অথবা (২) Routine ট্যাবের AI Brain সেটিংসে আপনার নিজের Groq/OpenRouter API Key যোগ করুন। (Offline কন্ট্রোল ও WhatsApp/Torch/YouTube এখনই কাজ করছে!)",
+                isPlaceholder = false,
+                sourceLabel = "SETUP_NEEDED",
+                isError = true
+            )
+        }
+
         return try {
-            val sys = buildSystemInstruction(assistantName, creatorName, customPersona, locale)
+            val sys = content { text(systemText) }
             val primary = createModel("gemini-4-hydrogen", ThinkingLevel.LOW, sys)
             val fallback = createModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, sys)
             val chatHistory = sanitizeHistory(history)
@@ -214,38 +323,18 @@ class FirebaseAiRepository(private val appContext: Context) : AiRepository {
                 accumulated.toString().trim()
             }
             if (fullText.isNotBlank()) {
-                AiReply(
-                    text = fullText,
-                    isPlaceholder = false,
-                    sourceLabel = "GEMINI_LIVE",
-                    isError = false
-                )
+                AiReply(fullText, isPlaceholder = false, sourceLabel = "GEMINI_LIVE", isError = false)
             } else {
-                AiReply(
-                    text = "Model returned an empty response. Please try again.",
-                    isPlaceholder = false,
-                    sourceLabel = "AI_ERROR",
-                    isError = true
-                )
+                AiReply("Model returned an empty response. Please try again.", isPlaceholder = false, sourceLabel = "AI_ERROR", isError = true)
             }
         } catch (e: TimeoutCancellationException) {
-            Log.e(TAG, "Gemini request timed out after fallback", e)
-            AiReply(
-                text = "Gemini timed out. Please check your internet and try again.",
-                isPlaceholder = false,
-                sourceLabel = "AI_TIMEOUT",
-                isError = true
-            )
+            Log.e(TAG, "Gemini request timed out", e)
+            AiReply("Gemini timed out. Please check your internet and try again.", isPlaceholder = false, sourceLabel = "AI_TIMEOUT", isError = true)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Firebase AI generation failed", e)
-            AiReply(
-                text = "Gemini error: ${e.localizedMessage ?: e.javaClass.simpleName}",
-                isPlaceholder = false,
-                sourceLabel = "AI_ERROR",
-                isError = true
-            )
+            AiReply("Gemini error: ${e.localizedMessage ?: e.javaClass.simpleName}", isPlaceholder = false, sourceLabel = "AI_ERROR", isError = true)
         }
     }
 
@@ -259,23 +348,21 @@ class FirebaseAiRepository(private val appContext: Context) : AiRepository {
         customPersona: String
     ): AiReply {
         if (imageUri == null) {
+            return AiReply("No image selected for analysis.", isPlaceholder = false, sourceLabel = "VISION_ERROR", isError = true)
+        }
+        if (!isFirebaseInitialized()) {
             return AiReply(
-                text = "No image selected for analysis.",
+                text = "Firebase config (google-services.json) missing in this APK build. Push app/google-services.json to GitHub to enable Gemini Vision.",
                 isPlaceholder = false,
-                sourceLabel = "VISION_ERROR",
+                sourceLabel = "SETUP_NEEDED",
                 isError = true
             )
         }
         val bitmap = loadScaledBitmap(imageUri)
-            ?: return AiReply(
-                text = "Could not decode image ($imageLabel). Please pick another photo.",
-                isPlaceholder = false,
-                sourceLabel = "VISION_ERROR",
-                isError = true
-            )
+            ?: return AiReply("Could not decode image ($imageLabel). Please pick another photo.", isPlaceholder = false, sourceLabel = "VISION_ERROR", isError = true)
 
         return try {
-            val sys = buildSystemInstruction(assistantName, creatorName, customPersona, locale)
+            val sys = content { text(buildSystemText(assistantName, creatorName, customPersona, locale)) }
             val primary = createModel("gemini-4-hydrogen", ThinkingLevel.LOW, sys)
             val fallback = createModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, sys)
             val promptContent = content {
@@ -291,38 +378,18 @@ class FirebaseAiRepository(private val appContext: Context) : AiRepository {
                 accumulated.toString().trim()
             }
             if (resultText.isNotBlank()) {
-                AiReply(
-                    text = resultText,
-                    isPlaceholder = false,
-                    sourceLabel = "GEMINI_VISION",
-                    isError = false
-                )
+                AiReply(resultText, isPlaceholder = false, sourceLabel = "GEMINI_VISION", isError = false)
             } else {
-                AiReply(
-                    text = "Vision model returned an empty response.",
-                    isPlaceholder = false,
-                    sourceLabel = "VISION_ERROR",
-                    isError = true
-                )
+                AiReply("Vision model returned an empty response.", isPlaceholder = false, sourceLabel = "VISION_ERROR", isError = true)
             }
         } catch (e: TimeoutCancellationException) {
             Log.e(TAG, "Vision request timed out", e)
-            AiReply(
-                text = "Vision analysis timed out. Please try again.",
-                isPlaceholder = false,
-                sourceLabel = "VISION_TIMEOUT",
-                isError = true
-            )
+            AiReply("Vision analysis timed out. Please try again.", isPlaceholder = false, sourceLabel = "VISION_TIMEOUT", isError = true)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Vision analysis failed", e)
-            AiReply(
-                text = "Vision error: ${e.localizedMessage ?: e.javaClass.simpleName}",
-                isPlaceholder = false,
-                sourceLabel = "VISION_ERROR",
-                isError = true
-            )
+            AiReply("Vision error: ${e.localizedMessage ?: e.javaClass.simpleName}", isPlaceholder = false, sourceLabel = "VISION_ERROR", isError = true)
         }
     }
 

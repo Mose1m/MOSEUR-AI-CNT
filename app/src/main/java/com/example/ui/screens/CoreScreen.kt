@@ -131,6 +131,7 @@ fun CoreScreen(
     onClearMessages: () -> Unit,
     onOpenMasterSpec: () -> Unit,
     isLiveGeminiEnabled: Boolean = true,
+    isSessionActive: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     var inputText by remember { mutableStateOf("") }
@@ -146,6 +147,7 @@ fun CoreScreen(
                 icon = if (telemetry.torchOn) Icons.Default.FlashlightOff else Icons.Default.FlashlightOn,
                 highlight = telemetry.torchOn
             ),
+            QuickControlItem("WA Business", "open whatsapp business", Icons.Default.PlayArrow),
             QuickControlItem("Alarm 7 AM", "set alarm 7 am", Icons.Default.Alarm),
             QuickControlItem("YouTube", "open youtube", Icons.Default.PlayArrow),
             QuickControlItem("Wi-Fi", "open wifi settings", Icons.Default.Wifi),
@@ -242,7 +244,7 @@ fun CoreScreen(
                                 onClick = {
                                     if (!hasMicPermission) {
                                         onRequestMicPermission()
-                                    } else if (isListening) {
+                                    } else if (isSessionActive) {
                                         onStopVoice()
                                     } else {
                                         onStartVoice()
@@ -255,36 +257,49 @@ fun CoreScreen(
                             Text(
                                 text = when {
                                     partialTranscript.isNotBlank() -> partialTranscript
-                                    isListening -> "Listening hands-free… just say \"${settings.assistantName}\" or speak"
-                                    settings.wakePhraseEnabled -> "Hands-free wake active • say \"${settings.assistantName}\" anytime"
-                                    else -> "Tap the core to speak in EN, Hindi, Bengali or Hinglish"
+                                    isSessionActive && isListening -> "LIVE • Listening continuously (say commands directly)"
+                                    isSessionActive -> "LIVE • Processing / ready for next command…"
+                                    else -> "Tap START once — mic stays ON until you tap STOP"
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = if (isListening) coreAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (isSessionActive) StatusEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Spacer(Modifier.height(12.dp))
                             Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        if (!hasMicPermission) onRequestMicPermission()
+                                        else onStartVoice()
+                                    },
+                                    enabled = !isSessionActive,
+                                    colors = ButtonDefaults.buttonColors(containerColor = OpticalCyan, contentColor = ObsidianBg),
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("session_start_button")
+                                ) {
+                                    Icon(Icons.Default.Mic, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("START", fontWeight = FontWeight.Bold)
+                                }
+                                Button(
+                                    onClick = onStopVoice,
+                                    enabled = isSessionActive,
+                                    colors = ButtonDefaults.buttonColors(containerColor = SharinganCrimson, contentColor = Color.White),
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("session_stop_button")
+                                ) {
+                                    Icon(Icons.Default.StopCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("STOP", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Row(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.horizontalScroll(rememberScrollState())
                             ) {
-                                FilterChip(
-                                    selected = settings.wakePhraseEnabled,
-                                    onClick = {
-                                        if (!hasMicPermission) onRequestMicPermission()
-                                        else onToggleWakeLoop(!settings.wakePhraseEnabled)
-                                    },
-                                    label = { Text(if (settings.wakePhraseEnabled) "Wake ON" else "Wake Loop") },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = if (settings.wakePhraseEnabled) Icons.Default.Mic else Icons.Default.MicOff,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    },
-                                    modifier = Modifier.testTag("wake_loop_chip")
-                                )
                                 FilterChip(
                                     selected = settings.opticalStyle == OpticalStyle.SHARINGAN,
                                     onClick = onToggleOpticalStyle,

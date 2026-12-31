@@ -139,6 +139,54 @@ fun RoutineScreen(
             }
         }
 
+        // AI Brain Provider (ITACHI-style flexible BYO key + Firebase Gemini)
+        item {
+            GlassCard(borderColor = StatusEmerald.copy(alpha = 0.45f)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SectionHeader(
+                        title = "AI Brain (Gemini / Custom Key)",
+                        subtitle = "Use Firebase Gemini OR plug in your own OpenRouter / Groq / OpenAI-compatible key (like ITACHI)"
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf("FIREBASE_GEMINI" to "Firebase Gemini", "OPENAI_COMPAT" to "OpenRouter / Groq API").forEach { (id, label) ->
+                            FilterChip(
+                                selected = settings.aiProvider == id,
+                                onClick = { onUpdateSettings { it.copy(aiProvider = id) } },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+                    if (settings.aiProvider == "OPENAI_COMPAT") {
+                        OutlinedTextField(
+                            value = settings.customAiEndpoint,
+                            onValueChange = { v -> onUpdateSettings { it.copy(customAiEndpoint = v) } },
+                            label = { Text("Base URL (e.g. https://openrouter.ai/api/v1 or https://api.groq.com/openai/v1)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = settings.customAiModel,
+                            onValueChange = { v -> onUpdateSettings { it.copy(customAiModel = v) } },
+                            label = { Text("Model ID (e.g. llama-3.3-70b-versatile or openai/gpt-4o-mini)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = settings.customAiApiKey,
+                            onValueChange = { v -> onUpdateSettings { it.copy(customAiApiKey = v) } },
+                            label = { Text("Your API Key (stored locally on phone only)") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+        }
+
         // Custom Character Voice API + Installed Phone Voices
         item {
             GlassCard(borderColor = StatusAmber.copy(alpha = 0.45f)) {
