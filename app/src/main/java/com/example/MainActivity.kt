@@ -47,8 +47,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.ai.configureAppCheck
 import com.example.model.AppTab
 import com.example.model.OpticalStyle
 import com.example.ui.screens.CoreScreen
@@ -62,6 +67,8 @@ import com.example.viewmodel.MusiViewModel
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Must run before setContent, ViewModels, or any Firebase operation
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
         val launchedViaAssist = intent?.action == Intent.ACTION_ASSIST
         setContent {
@@ -92,6 +99,8 @@ private fun HeyMusiApp(
     val masterSpecText by viewModel.masterSpecText.collectAsStateWithLifecycle()
     val focusSecondsLeft by viewModel.focusSecondsLeft.collectAsStateWithLifecycle()
     val focusRunning by viewModel.focusRunning.collectAsStateWithLifecycle()
+    val isBackgroundWakeRunning by viewModel.isBackgroundWakeRunning.collectAsStateWithLifecycle()
+    val isAccessibilityEnabled by viewModel.isAccessibilityEnabled.collectAsStateWithLifecycle()
 
     val tasks by viewModel.tasks.collectAsStateWithLifecycle()
     val videos by viewModel.videos.collectAsStateWithLifecycle()
@@ -132,13 +141,28 @@ private fun HeyMusiApp(
         }
     }
 
-    LaunchedEffect(launchedViaAssist) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, hasMicPermission) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> viewModel.onForegroundStateChanged(true, hasMicPermission)
+                Lifecycle.Event.ON_PAUSE -> viewModel.onForegroundStateChanged(false, hasMicPermission)
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(launchedViaAssist, hasMicPermission, settings.wakePhraseEnabled) {
         if (launchedViaAssist && hasMicPermission) {
             viewModel.startSingleVoiceListen()
+        } else if (hasMicPermission && settings.wakePhraseEnabled && !settings.privacyPaused) {
+            viewModel.onForegroundStateChanged(true, hasMicPermission = true)
         }
     }
 
-    val connectors = remember(hasMicPermission, hasNotifPermission) {
+    val connectors = remember(hasMicPermission, hasNotifPermission, isBackgroundWakeRunning, isAccessibilityEnabled, settings.voiceProvider, settings.customVoiceApiKey) {
         viewModel.buildConnectorHealthList(hasMicPermission, hasNotifPermission)
     }
 
@@ -231,7 +255,8 @@ private fun HeyMusiApp(
                             onEmergencyStop = viewModel::emergencyStop,
                             onSpeakMessage = viewModel::speakMessage,
                             onClearMessages = viewModel::clearChatHistory,
-                            onOpenMasterSpec = viewModel::openMasterSpecSheet
+                            onOpenMasterSpec = viewModel::openMasterSpecSheet,
+                            isLiveGeminiEnabled = viewModel.isLiveGeminiEnabled
                         )
 
                         AppTab.STUDIO -> StudioScreen(
@@ -266,19 +291,23 @@ private fun HeyMusiApp(
                             focusSecondsLeft = focusSecondsLeft,
                             focusRunning = focusRunning,
                             pronunciations = pronunciations,
+                            availableTtsVoices = viewModel.getAvailableTtsVoices(),
                             onUpdateSettings = viewModel::updateSettings,
                             onRefreshTelemetry = viewModel::refreshTelemetry,
                             onStartFocus = viewModel::startFocusTimer,
                             onPauseFocus = viewModel::pauseFocusTimer,
                             onResetFocus = viewModel::resetFocusTimer,
                             onAddPronunciation = viewModel::addPronunciation,
-                            onDeletePronunciation = viewModel::deletePronunciation
+                            onDeletePronunciation = viewModel::deletePronunciation,
+                            onTestCharacterVoice = viewModel::testCharacterVoice
                         )
 
                         AppTab.SYSTEM -> SystemScreen(
                             settings = settings,
                             hasMicPermission = hasMicPermission,
                             hasNotifPermission = hasNotifPermission,
+                            isBackgroundWakeRunning = isBackgroundWakeRunning,
+                            isAccessibilityEnabled = isAccessibilityEnabled,
                             connectors = connectors,
                             auditLogs = auditLogs,
                             onUpdateSettings = viewModel::updateSettings,
@@ -288,6 +317,11 @@ private fun HeyMusiApp(
                                     notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                                 }
                             },
+                            onStartBackgroundWake = viewModel::startBackgroundWakeService,
+                            onStopBackgroundWake = viewModel::stopBackgroundWakeService,
+                            onOpenAccessibilitySettings = viewModel::openAccessibilitySettings,
+                            onOpenBatteryOptimization = viewModel::openBatteryOptimizationSettings,
+                            onTestCommand = viewModel::submitCommand,
                             onEmergencyStop = viewModel::emergencyStop,
                             onClearAuditLogs = viewModel::clearAuditLogs,
                             onOpenMasterSpec = viewModel::openMasterSpecSheet

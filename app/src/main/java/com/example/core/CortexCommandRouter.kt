@@ -5,34 +5,100 @@ import java.util.Locale
 
 object CortexCommandRouter {
 
-    private val WAKE_PREFIXES = listOf(
-        "hey moseur", "he moseur", "hi moseur", "hello moseur", "ok moseur",
-        "hey moser", "hey mozer", "moseur",
-        "হে মোসিউর", "হে মসিউর", "হেই মোসিউর", "মোসিউর", "মসিউর",
-        "हे मोसियर", "हे मोसेर", "हाय मोसियर", "ओके मोसियर", "मोसियर"
+    private val DEFAULT_WAKE_PREFIXES = listOf(
+        "hey moseur", "he moseur", "hi moseur", "hello moseur", "ok moseur", "okay moseur",
+        "hey moser", "hey mozer", "hey mosaur", "hey mosor", "hey moshur", "hey muchi",
+        "moseur", "moser", "mozer", "mosaur", "mosor", "moshur", "muchi", "musi",
+        "হে মোসৌর", "হে মসৌর", "হেই মোসৌর", "ও মোসৌর", "মোসৌর", "মসৌর",
+        "হে মোসিউর", "হে মসিউর", "হেই মোসিউর", "মোসিউর", "মসিউর", "মোসেউর", "মোসুর", "মৌসুর",
+        "হে মুচি", "মুচি",
+        "हे मोसौर", "हे मोसियर", "हे मोसेर", "हाय मोसियर", "ओके मोसियर", "मोसौर", "मोसियर"
     )
 
-    fun hasWakePhrase(raw: String): Boolean {
-        val lower = raw.trim().lowercase(Locale.ROOT)
-        return WAKE_PREFIXES.any { lower.startsWith(it) || lower.contains(" $it ") || lower == it }
+    private fun mergedWakePrefixes(customWakeWords: List<String>): List<String> {
+        return (customWakeWords.map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotBlank() } + DEFAULT_WAKE_PREFIXES)
+            .distinct()
+            .sortedByDescending { it.length }
     }
 
-    fun stripWakePhrase(raw: String): String {
+    fun hasWakePhrase(raw: String, customWakeWords: List<String> = emptyList()): Boolean {
+        val lower = raw.trim().lowercase(Locale.ROOT)
+        if (lower.isBlank()) return false
+        return mergedWakePrefixes(customWakeWords).any { wake ->
+            lower == wake ||
+                lower.startsWith("$wake ") ||
+                lower.startsWith("$wake,") ||
+                lower.endsWith(" $wake") ||
+                lower.contains(" $wake ") ||
+                lower.contains(", $wake") ||
+                (wake.length >= 4 && lower.contains(wake))
+        }
+    }
+
+    fun stripWakePhrase(raw: String, customWakeWords: List<String> = emptyList()): String {
         var cleaned = raw.trim()
-        for (prefix in WAKE_PREFIXES) {
-            val regex = Regex("^${Regex.escape(prefix)}[,\\s:.!]*", RegexOption.IGNORE_CASE)
-            if (regex.containsMatchIn(cleaned)) {
-                cleaned = cleaned.replaceFirst(regex, "").trim()
+        for (prefix in mergedWakePrefixes(customWakeWords)) {
+            val leadRegex = Regex("^${Regex.escape(prefix)}[,\\s:.!]*", RegexOption.IGNORE_CASE)
+            if (leadRegex.containsMatchIn(cleaned)) {
+                cleaned = cleaned.replaceFirst(leadRegex, "").trim()
+                break
+            }
+            val trailRegex = Regex("[,\\s]+${Regex.escape(prefix)}[.!?]*$", RegexOption.IGNORE_CASE)
+            if (trailRegex.containsMatchIn(cleaned)) {
+                cleaned = cleaned.replaceFirst(trailRegex, "").trim()
                 break
             }
         }
         return cleaned
     }
 
-    fun parse(rawInput: String): ParsedCommand {
-        val text = stripWakePhrase(rawInput)
+    fun parse(rawInput: String, customWakeWords: List<String> = emptyList()): ParsedCommand {
+        val text = stripWakePhrase(rawInput, customWakeWords)
         if (text.isBlank()) return ParsedCommand.MorningBriefing
         val lower = text.lowercase(Locale.ROOT)
+
+        // Local Identity (never wastes AI calls on "who made you" / "তোমায় কে বানিয়েছে")
+        if (lower.containsAny(
+                "who made you", "who created you", "who are you", "your name",
+                "তোমায় কে বানিয়েছে", "তোমাকে কে বানিয়েছে", "তুমি কে", "তোমার নাম কি",
+                "तुम्हें किसने बनाया", "तुम कौन हो", "तुम्हारा नाम क्या"
+            )
+        ) {
+            return ParsedCommand.LocalIdentity
+        }
+
+        // Accessibility Device Control Actions (EN / BN / HI)
+        if (lower.containsAny("go home", "home screen", "হোম স্ক্রিন", "হোমে যাও", "होम स्क्रीन")) {
+            return ParsedCommand.AccessibilityAction("home")
+        }
+        if (lower.containsAny("go back", "press back", "ব্যাক করো", "পিছনে যাও", "बैक करो")) {
+            return ParsedCommand.AccessibilityAction("back")
+        }
+        if (lower.containsAny("recent apps", "open recents", "রিসেন্ট", "रिसेंट")) {
+            return ParsedCommand.AccessibilityAction("recents")
+        }
+        if (lower.containsAny("open notification", "show notification", "নোটিফিকেশন", "नोटिफिकेशन")) {
+            return ParsedCommand.AccessibilityAction("notifications")
+        }
+        if (lower.containsAny("quick settings", "control center", "কুইক সেটিংস")) {
+            return ParsedCommand.AccessibilityAction("quick_settings")
+        }
+        if (lower.containsAny("take screenshot", "screenshot", "স্ক্রিনশট", "स्क्रीनशॉट")) {
+            return ParsedCommand.AccessibilityAction("screenshot")
+        }
+        if (lower.containsAny("lock screen", "lock phone", "লক স্ক্রিন", "ফোন লক", "लॉक स्क्रीन")) {
+            return ParsedCommand.AccessibilityAction("lock")
+        }
+        if (lower.containsAny("scroll down", "swipe down", "নিচে স্ক্রল", "স্ক্রল ডাউন", "नीचे स्क्रॉल")) {
+            return ParsedCommand.AccessibilityAction("scroll_down")
+        }
+        if (lower.containsAny("scroll up", "swipe up", "উপরে স্ক্রল", "স্ক্রল আপ", "ऊपर स्क्रॉल")) {
+            return ParsedCommand.AccessibilityAction("scroll_up")
+        }
+        if (lower.startsWith("tap ") || lower.startsWith("click ") || lower.contains("ট্যাপ করো") || lower.contains("ক্লিক করো")) {
+            val target = text.replace(Regex("(?i)^(tap|click|on|ট্যাপ করো|ক্লিক করো)[:\\s]*"), "").trim()
+            if (target.isNotBlank()) return ParsedCommand.TapOnScreen(target)
+        }
 
         // Optical Core / Sharingan mode toggle
         if (lower.containsAny("sharingan", "mangekyo", "শারিঙ্গান", "ম্যাঙ্গেকিও", "शारिंगन", "optical mode")) {
@@ -44,10 +110,10 @@ object CortexCommandRouter {
             return ParsedCommand.OpenMasterSpec
         }
 
-        // Torch / Flashlight (EN / Hinglish / BN / HI)
-        if (lower.containsAny("torch", "flashlight", "flash light", "লাইট", "টর্চ", "टॉर्च", "फ्लैशलाइट")) {
+        // Torch / Flashlight
+        if (lower.containsAny("torch", "flashlight", "flash light", "ফ্ল্যাশলাইট", "লাইট", "টর্চ", "टॉर्च", "फ्लैशलाइट")) {
             return when {
-                lower.containsAny("off", "band", "stop", "বন্ধ", "ऑफ", "बंद") -> ParsedCommand.SetTorch(false)
+                lower.containsAny("off", "band", "stop", "বন্ধ", "অফ", "ऑफ", "बंद") -> ParsedCommand.SetTorch(false)
                 lower.containsAny("on", "chalu", "jala", "অন", "চালু", "ऑन", "जलाओ") -> ParsedCommand.SetTorch(true)
                 else -> ParsedCommand.ToggleTorch()
             }
@@ -58,13 +124,13 @@ object CortexCommandRouter {
             return ParsedCommand.CheckBattery
         }
 
-        // Storage / Space
-        if (lower.containsAny("storage", "space", "memory free", "স্টোরেজ", "জায়গা", "स्टोरेज")) {
+        // Storage
+        if (lower.containsAny("storage", "space", "memory free", "স্টোরেজ", "জায়গা", "জায়গা", "स्टोरेज")) {
             return ParsedCommand.CheckStorage
         }
 
         // Time
-        if (lower.containsAny("what time", "time now", "সময় কত", "কয়টা বাজে", "টাইম", "समय", "टाइम", "kitna baja")) {
+        if (lower.containsAny("what time", "time now", "সময় কত", "সময় কত", "কয়টা বাজে", "কয়টা বাজে", "টাইম", "समय", "टाइम", "kitna baja")) {
             return ParsedCommand.CheckTime
         }
 
@@ -103,25 +169,36 @@ object CortexCommandRouter {
         // Volume
         if (lower.containsAny("volume", "sound", "ভলিউম", "সাউন্ড", "वॉल्यूम", "आवाज")) {
             return when {
-                lower.containsAny("up", "high", "raise", "increase", "badhao", "বাড়াও", "बढ़ाओ") -> ParsedCommand.AdjustVolume(1)
+                lower.containsAny("up", "high", "raise", "increase", "badhao", "বাড়াও", "বাড়াও", "बढ़ाओ") -> ParsedCommand.AdjustVolume(1)
                 lower.containsAny("down", "low", "kam", "decrease", "lower", "কমাও", "कम") -> ParsedCommand.AdjustVolume(-1)
                 else -> ParsedCommand.OpenSettings("volume")
             }
+        }
+
+        // Bengali-transliterated + EN YouTube Play Music (handles "ওপেন youtube এন্ড প্লে এনি মিউজিক"!)
+        if (lower.containsAny("youtube", "ইউটিউব") &&
+            lower.containsAny("music", "song", "play", "মিউজিক", "প্লে", "গান", "सर्च", "गाना")
+        ) {
+            val cleaned = text.replace(
+                Regex("(?i)(open|and|play|any|on|in|for|youtube|music|song|video|search|ওপেন|এন্ড|প্লে|এনি|মিউজিক|ইউটিউব|গান|চালাও|সার্চ|খোঁজো)"),
+                ""
+            ).trim()
+            return ParsedCommand.PlayYouTubeMusic(cleaned.ifBlank { "trending music" })
         }
 
         // Media controls
         if (lower.containsAny("pause music", "pause song", "stop music", "গান থামাও", "म्यूजिक रोको")) {
             return ParsedCommand.MediaControl("pause")
         }
-        if (lower.containsAny("play music", "resume music", "গান চালাও", "म्यूजिक चलाओ")) {
-            return ParsedCommand.MediaControl("play")
+        if (lower.containsAny("play music", "resume music", "গান চালাও", "প্লে মিউজিক", "মিউজিক চালাও", "म्यूजिक चलाओ")) {
+            return ParsedCommand.PlayYouTubeMusic("trending music")
         }
         if (lower.containsAny("next song", "skip song", "পরের গান")) {
             return ParsedCommand.MediaControl("next")
         }
 
         // Settings panels
-        if (lower.containsAny("wifi", "wi-fi", "ওয়াইফাই", "वाईफाई")) {
+        if (lower.containsAny("wifi", "wi-fi", "ওয়াইফাই", "ওয়াইফাই", "वाईफाई")) {
             return ParsedCommand.OpenSettings("wifi")
         }
         if (lower.containsAny("bluetooth", "ব্লুটুথ", "ब्लूटूथ")) {
@@ -135,8 +212,8 @@ object CortexCommandRouter {
         }
 
         // YouTube search
-        if (lower.contains("youtube") && lower.containsAny("search", "play", "for", "খোঁজো", "सर्च")) {
-            val cleaned = text.replace(Regex("(?i)(search|play|on|in|for|youtube|video|খোঁজো|সার্চ)"), "").trim()
+        if (lower.containsAny("youtube", "ইউটিউব") && lower.containsAny("search", "for", "খোঁজো", "সার্চ", "सर्च")) {
+            val cleaned = text.replace(Regex("(?i)(search|play|on|in|for|youtube|ইউটিউব|video|খোঁজো|সার্চ)"), "").trim()
             if (cleaned.isNotBlank()) return ParsedCommand.SearchYouTube(cleaned)
         }
 
@@ -145,33 +222,55 @@ object CortexCommandRouter {
             return ParsedCommand.OpenCamera
         }
 
-        // Open known apps (EN / Hinglish / BN / HI)
-        if (lower.containsAny("open ", "launch ", "kholo", "খোলো", "খুলুন", "खोलो")) {
+        // Open known apps (EN / Bengali transliterated / Hinglish / HI)
+        if (lower.containsAny("open", "launch", "kholo", "ওপেন", "খোলো", "খুলুন", "खोलो")) {
             val appLookup = listOf(
                 "youtube" to listOf("com.google.android.youtube"),
                 "ইউটিউব" to listOf("com.google.android.youtube"),
                 "chrome" to listOf("com.android.chrome"),
+                "ক্রোম" to listOf("com.android.chrome"),
                 "browser" to listOf("com.android.chrome"),
                 "whatsapp" to listOf("com.whatsapp"),
                 "হোয়াটসঅ্যাপ" to listOf("com.whatsapp"),
                 "spotify" to listOf("com.spotify.music"),
+                "স্পটিফাই" to listOf("com.spotify.music"),
                 "maps" to listOf("com.google.android.apps.maps"),
+                "ম্যাপ" to listOf("com.google.android.apps.maps"),
                 "gmail" to listOf("com.google.android.gm"),
+                "জিমেইল" to listOf("com.google.android.gm"),
                 "calendar" to listOf("com.google.android.calendar"),
                 "clock" to listOf("com.google.android.deskclock"),
-                "calculator" to listOf("com.google.android.calculator", "com.android.calculator2")
+                "calculator" to listOf("com.google.android.calculator", "com.android.calculator2"),
+                "instagram" to listOf("com.instagram.android"),
+                "ইনস্টাগ্রাম" to listOf("com.instagram.android"),
+                "facebook" to listOf("com.facebook.katana", "com.facebook.lite"),
+                "ফেসবুক" to listOf("com.facebook.katana", "com.facebook.lite"),
+                "telegram" to listOf("org.telegram.messenger"),
+                "টেলিগ্রাম" to listOf("org.telegram.messenger"),
+                "youtube music" to listOf("com.google.android.apps.youtube.music")
             )
             for ((keyword, pkgs) in appLookup) {
                 if (lower.contains(keyword)) {
-                    val pretty = if (keyword == "ইউটিউব") "YouTube" else if (keyword == "হোয়াটসঅ্যাপ") "WhatsApp" else keyword.replaceFirstChar { it.uppercase() }
+                    val pretty = when (keyword) {
+                        "ইউটিউব" -> "YouTube"
+                        "ক্রোম" -> "Chrome"
+                        "হোয়াটসঅ্যাপ" -> "WhatsApp"
+                        "স্পটিফাই" -> "Spotify"
+                        "ম্যাপ" -> "Maps"
+                        "জিমেইল" -> "Gmail"
+                        "ইনস্টাগ্রাম" -> "Instagram"
+                        "ফেসবুক" -> "Facebook"
+                        "টেলিগ্রাম" -> "Telegram"
+                        else -> keyword.replaceFirstChar { it.uppercase() }
+                    }
                     return ParsedCommand.OpenApp(pretty, pkgs)
                 }
             }
         }
 
         // Call / Dialer
-        if (lower.containsAny("call ", "dial ", "কল করো", "फोन करो", "कॉल")) {
-            val target = text.replace(Regex("(?i)(call|dial|number|কল করো|কॉल|कॉल|फोन करो)"), "").trim()
+        if (lower.containsAny("call ", "dial ", "কল করো", "কল ", "फोन करो", "कॉल")) {
+            val target = text.replace(Regex("(?i)(call|dial|number|কল করো|কল|कॉल|फोन करो)"), "").trim()
             return ParsedCommand.DialNumber(target)
         }
 
@@ -217,7 +316,6 @@ object CortexCommandRouter {
             if (query.isNotBlank()) return ParsedCommand.SearchWeb(query)
         }
 
-        // Everything else routes to Deep Path AI Repository
         return ParsedCommand.DeepAiQuery(text)
     }
 

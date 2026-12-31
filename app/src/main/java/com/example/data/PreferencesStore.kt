@@ -39,8 +39,26 @@ class PreferencesStore(context: Context) {
             privacyPaused = prefs.getBoolean("privacy_paused", false),
             reducedMotion = prefs.getBoolean("reduced_motion", false),
             audioTactility = prefs.getBoolean("audio_tactility", true),
-            wakePhraseEnabled = prefs.getBoolean("wake_phrase", false),
-            advancedVisualRequested = prefs.getBoolean("advanced_visual", false)
+            wakePhraseEnabled = run {
+                val migrated = prefs.getBoolean("wake_v2_migrated", false)
+                if (!migrated) {
+                    prefs.edit().putBoolean("wake_v2_migrated", true).putBoolean("wake_phrase", true).apply()
+                    true
+                } else {
+                    prefs.getBoolean("wake_phrase", true)
+                }
+            },
+            advancedVisualRequested = prefs.getBoolean("advanced_visual", false),
+            assistantName = prefs.getString("assistant_name", "Moseur") ?: "Moseur",
+            customWakeWords = prefs.getString("custom_wake_words", "hey moseur, he moseur, moseur, hey muchi, হে মোসৌর, মোসৌর, হে মোসিউর, হে মুচি, हे मोसौर, हे मोसियर")
+                ?: "hey moseur, he moseur, moseur, hey muchi, হে মোসৌর, মোসৌর, হে মোসিউর, হে মুচি, हे मोसौर, हे मोसियर",
+            customPersona = prefs.getString("custom_persona", "Calm, sharp, loyal mobile assistant speaking naturally in English, Bengali, Hindi, and Hinglish.")
+                ?: "Calm, sharp, loyal mobile assistant speaking naturally in English, Bengali, Hindi, and Hinglish.",
+            voiceProvider = prefs.getString("voice_provider", "PHONE_TTS") ?: "PHONE_TTS",
+            selectedTtsVoiceName = prefs.getString("tts_voice_name", "") ?: "",
+            customVoiceApiKey = prefs.getString("custom_voice_api_key", "") ?: "",
+            customVoiceId = prefs.getString("custom_voice_id", "") ?: "",
+            customVoiceEndpoint = prefs.getString("custom_voice_endpoint", "") ?: ""
         )
     }
 
@@ -68,6 +86,14 @@ class PreferencesStore(context: Context) {
             .putBoolean("audio_tactility", next.audioTactility)
             .putBoolean("wake_phrase", next.wakePhraseEnabled)
             .putBoolean("advanced_visual", next.advancedVisualRequested)
+            .putString("assistant_name", next.assistantName)
+            .putString("custom_wake_words", next.customWakeWords)
+            .putString("custom_persona", next.customPersona)
+            .putString("voice_provider", next.voiceProvider)
+            .putString("tts_voice_name", next.selectedTtsVoiceName)
+            .putString("custom_voice_api_key", next.customVoiceApiKey)
+            .putString("custom_voice_id", next.customVoiceId)
+            .putString("custom_voice_endpoint", next.customVoiceEndpoint)
             .apply()
     }
 

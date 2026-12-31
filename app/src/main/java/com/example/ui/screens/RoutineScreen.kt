@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BatteryStd
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -44,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.data.local.PronunciationEntity
 import com.example.model.DeviceTelemetry
@@ -65,6 +67,7 @@ fun RoutineScreen(
     focusSecondsLeft: Int,
     focusRunning: Boolean,
     pronunciations: List<PronunciationEntity>,
+    availableTtsVoices: List<String>,
     onUpdateSettings: ((MusiSettings) -> MusiSettings) -> Unit,
     onRefreshTelemetry: () -> Unit,
     onStartFocus: (Int) -> Unit,
@@ -72,6 +75,7 @@ fun RoutineScreen(
     onResetFocus: (Int) -> Unit,
     onAddPronunciation: (String, String) -> Unit,
     onDeletePronunciation: (PronunciationEntity) -> Unit,
+    onTestCharacterVoice: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var termInput by remember { mutableStateOf("") }
@@ -88,19 +92,168 @@ fun RoutineScreen(
         item {
             Column {
                 Text(
-                    text = "Routine & Voice",
+                    text = "Routine & Voice Settings",
                     style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
-                    text = "Timezone: ${telemetry.currentTimezone} • ${telemetry.currentTimeLabel}",
+                    text = "Fully editable identity, character voice API, wake words & schedule",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
 
-        // Daily Schedule Card
+        // Editable Assistant Identity & Custom Wake Words
+        item {
+            GlassCard(borderColor = OpticalCyan.copy(alpha = 0.4f)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Custom Identity & Wake Words", style = MaterialTheme.typography.titleMedium)
+                    OutlinedTextField(
+                        value = settings.assistantName,
+                        onValueChange = { v -> onUpdateSettings { it.copy(assistantName = v) } },
+                        label = { Text("Assistant Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("assistant_name_input")
+                    )
+                    OutlinedTextField(
+                        value = settings.customWakeWords,
+                        onValueChange = { v -> onUpdateSettings { it.copy(customWakeWords = v) } },
+                        label = { Text("Wake Words (comma separated)") },
+                        modifier = Modifier.fillMaxWidth().testTag("wake_words_input")
+                    )
+                    OutlinedTextField(
+                        value = settings.customPersona,
+                        onValueChange = { v -> onUpdateSettings { it.copy(customPersona = v) } },
+                        label = { Text("Custom Personality / Style") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        }
+
+        // Custom Character Voice API + Installed Phone Voices
+        item {
+            GlassCard(borderColor = StatusAmber.copy(alpha = 0.45f)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SectionHeader(
+                        title = "Character Voice API / Engine",
+                        subtitle = "Use phone TTS voices OR connect your own ElevenLabs / OpenAI-compatible Voice ID",
+                        trailing = { Icon(Icons.Default.GraphicEq, contentDescription = null, tint = OpticalCyan) }
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf("PHONE_TTS" to "Phone Voice", "ELEVENLABS" to "ElevenLabs API", "OPENAI_COMPAT" to "OpenAI-Compat API").forEach { (id, label) ->
+                            FilterChip(
+                                selected = settings.voiceProvider == id,
+                                onClick = { onUpdateSettings { it.copy(voiceProvider = id) } },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+
+                    if (settings.voiceProvider == "PHONE_TTS") {
+                        Text("Locale", style = MaterialTheme.typography.labelMedium)
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            VoiceLocaleOption.entries.forEach { loc ->
+                                FilterChip(
+                                    selected = settings.voiceLocale == loc,
+                                    onClick = { onUpdateSettings { it.copy(voiceLocale = loc) } },
+                                    label = { Text(loc.label) }
+                                )
+                            }
+                        }
+                        if (availableTtsVoices.isNotEmpty()) {
+                            Text("Installed Character Voices", style = MaterialTheme.typography.labelMedium)
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilterChip(
+                                    selected = settings.selectedTtsVoiceName.isBlank(),
+                                    onClick = { onUpdateSettings { it.copy(selectedTtsVoiceName = "") } },
+                                    label = { Text("Auto") }
+                                )
+                                availableTtsVoices.forEach { voiceName ->
+                                    FilterChip(
+                                        selected = settings.selectedTtsVoiceName == voiceName,
+                                        onClick = { onUpdateSettings { it.copy(selectedTtsVoiceName = voiceName) } },
+                                        label = { Text(voiceName.take(18)) }
+                                    )
+                                }
+                            }
+                        }
+                        Text("Speech Rate: ${String.format("%.2f", settings.ttsSpeechRate)}x", style = MaterialTheme.typography.labelMedium)
+                        Slider(
+                            value = settings.ttsSpeechRate,
+                            onValueChange = { v -> onUpdateSettings { it.copy(ttsSpeechRate = v) } },
+                            valueRange = 0.7f..1.4f
+                        )
+                        Text("Pitch: ${String.format("%.2f", settings.ttsPitch)}x", style = MaterialTheme.typography.labelMedium)
+                        Slider(
+                            value = settings.ttsPitch,
+                            onValueChange = { v -> onUpdateSettings { it.copy(ttsPitch = v) } },
+                            valueRange = 0.7f..1.3f
+                        )
+                    } else {
+                        OutlinedTextField(
+                            value = settings.customVoiceApiKey,
+                            onValueChange = { v -> onUpdateSettings { it.copy(customVoiceApiKey = v) } },
+                            label = { Text("Your Voice API Key (stored locally)") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = settings.customVoiceId,
+                            onValueChange = { v -> onUpdateSettings { it.copy(customVoiceId = v) } },
+                            label = { Text(if (settings.voiceProvider == "ELEVENLABS") "Character Voice ID" else "Voice Name (e.g. onyx, nova)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = settings.customVoiceEndpoint,
+                            onValueChange = { v -> onUpdateSettings { it.copy(customVoiceEndpoint = v) } },
+                            label = { Text("Custom Endpoint URL (optional)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = onTestCharacterVoice, modifier = Modifier.testTag("test_voice_button")) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.size(6.dp))
+                            Text("Test Voice")
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Audio Tactility Cues", style = MaterialTheme.typography.bodyLarge)
+                        Switch(checked = settings.audioTactility, onCheckedChange = { v -> onUpdateSettings { it.copy(audioTactility = v) } })
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Reduced Motion", style = MaterialTheme.typography.bodyLarge)
+                        Switch(checked = settings.reducedMotion, onCheckedChange = { v -> onUpdateSettings { it.copy(reducedMotion = v) } })
+                    }
+                }
+            }
+        }
+
+        // Editable Daily Schedule Card
         item {
             GlassCard {
                 Column(
@@ -108,14 +261,40 @@ fun RoutineScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     SectionHeader(
-                        title = "Daily Routine Protocol",
-                        subtitle = "Editable schedule windows (Upload cadence: ${settings.uploadCadenceDays} days)",
+                        title = "Editable Daily Routine",
+                        subtitle = "Change any time window directly below",
                         trailing = { Icon(Icons.Default.Schedule, contentDescription = null, tint = OpticalCyan) }
                     )
-                    ScheduleRow("Personal Time", settings.personalTimeRange, "Quiet non-urgent alerts")
-                    ScheduleRow("Work Preparation", settings.workPrepTime, "Summarize blockers")
-                    ScheduleRow("Work Start", settings.workStartTime, "Daily mission briefing")
-                    ScheduleRow("Focus Review", settings.focusReviewTime, "Evaluate distraction risk")
+                    OutlinedTextField(
+                        value = settings.personalTimeRange,
+                        onValueChange = { v -> onUpdateSettings { it.copy(personalTimeRange = v) } },
+                        label = { Text("Personal Time Window") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = settings.workPrepTime,
+                            onValueChange = { v -> onUpdateSettings { it.copy(workPrepTime = v) } },
+                            label = { Text("Prep Time") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = settings.workStartTime,
+                            onValueChange = { v -> onUpdateSettings { it.copy(workStartTime = v) } },
+                            label = { Text("Work Start") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = settings.focusReviewTime,
+                            onValueChange = { v -> onUpdateSettings { it.copy(focusReviewTime = v) } },
+                            label = { Text("Review") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
         }
@@ -177,26 +356,13 @@ fun RoutineScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Text("Interruption Suppression", style = MaterialTheme.typography.titleSmall)
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        FilterChip(
-                            selected = settings.quietMode,
-                            onClick = { onUpdateSettings { it.copy(quietMode = !it.quietMode) } },
-                            label = { Text("Quiet") }
-                        )
-                        FilterChip(
-                            selected = settings.recordingMode,
-                            onClick = { onUpdateSettings { it.copy(recordingMode = !it.recordingMode) } },
-                            label = { Text("Recording") }
-                        )
-                        FilterChip(
-                            selected = settings.dndMode,
-                            onClick = { onUpdateSettings { it.copy(dndMode = !it.dndMode) } },
-                            label = { Text("DND") }
-                        )
+                        FilterChip(selected = settings.quietMode, onClick = { onUpdateSettings { it.copy(quietMode = !it.quietMode) } }, label = { Text("Quiet") })
+                        FilterChip(selected = settings.recordingMode, onClick = { onUpdateSettings { it.copy(recordingMode = !it.recordingMode) } }, label = { Text("Recording") })
+                        FilterChip(selected = settings.dndMode, onClick = { onUpdateSettings { it.copy(dndMode = !it.dndMode) } }, label = { Text("DND") })
                     }
                 }
             }
@@ -216,91 +382,12 @@ fun RoutineScreen(
                         }
                     )
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        TelemetryTile(
-                            label = "Battery",
-                            value = if (telemetry.batteryPercent >= 0) "${telemetry.batteryPercent}%" else "--",
-                            sub = if (telemetry.isCharging) "Charging" else "Unplugged",
-                            icon = Icons.Default.BatteryStd,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TelemetryTile(
-                            label = "Storage",
-                            value = "${String.format("%.1f", telemetry.freeStorageGb)} GB",
-                            sub = "of ${String.format("%.0f", telemetry.totalStorageGb)} GB",
-                            icon = Icons.Default.Storage,
-                            modifier = Modifier.weight(1f)
-                        )
+                        TelemetryTile("Battery", if (telemetry.batteryPercent >= 0) "${telemetry.batteryPercent}%" else "--", if (telemetry.isCharging) "Charging" else "Unplugged", Icons.Default.BatteryStd, Modifier.weight(1f))
+                        TelemetryTile("Storage", "${String.format("%.1f", telemetry.freeStorageGb)} GB", "of ${String.format("%.0f", telemetry.totalStorageGb)} GB", Icons.Default.Storage, Modifier.weight(1f))
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        TelemetryTile(
-                            label = "RAM Free",
-                            value = "${telemetry.availableRamMb} MB",
-                            sub = "of ${telemetry.totalRamMb} MB",
-                            icon = Icons.Default.Memory,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TelemetryTile(
-                            label = "Network",
-                            value = telemetry.networkLabel,
-                            sub = "${telemetry.refreshRateHz} Hz display",
-                            icon = Icons.Default.Wifi,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-            }
-        }
-
-        // Voice Language & Speech Quality
-        item {
-            GlassCard {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Voice & Speech Engine", style = MaterialTheme.typography.titleMedium)
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        VoiceLocaleOption.entries.forEach { loc ->
-                            FilterChip(
-                                selected = settings.voiceLocale == loc,
-                                onClick = { onUpdateSettings { it.copy(voiceLocale = loc) } },
-                                label = { Text(loc.label) }
-                            )
-                        }
-                    }
-                    Text("Speech Rate: ${String.format("%.2f", settings.ttsSpeechRate)}x", style = MaterialTheme.typography.labelMedium)
-                    Slider(
-                        value = settings.ttsSpeechRate,
-                        onValueChange = { v -> onUpdateSettings { it.copy(ttsSpeechRate = v) } },
-                        valueRange = 0.7f..1.4f
-                    )
-                    Text("Pitch: ${String.format("%.2f", settings.ttsPitch)}x", style = MaterialTheme.typography.labelMedium)
-                    Slider(
-                        value = settings.ttsPitch,
-                        onValueChange = { v -> onUpdateSettings { it.copy(ttsPitch = v) } },
-                        valueRange = 0.7f..1.3f
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Audio Tactility Cues", style = MaterialTheme.typography.bodyLarge)
-                        Switch(
-                            checked = settings.audioTactility,
-                            onCheckedChange = { v -> onUpdateSettings { it.copy(audioTactility = v) } }
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Reduced Motion", style = MaterialTheme.typography.bodyLarge)
-                        Switch(
-                            checked = settings.reducedMotion,
-                            onCheckedChange = { v -> onUpdateSettings { it.copy(reducedMotion = v) } }
-                        )
+                        TelemetryTile("RAM Free", "${telemetry.availableRamMb} MB", "of ${telemetry.totalRamMb} MB", Icons.Default.Memory, Modifier.weight(1f))
+                        TelemetryTile("Network", telemetry.networkLabel, "${telemetry.refreshRateHz} Hz display", Icons.Default.Wifi, Modifier.weight(1f))
                     }
                 }
             }
@@ -312,20 +399,8 @@ fun RoutineScreen(
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Pronunciation Dictionary", style = MaterialTheme.typography.titleMedium)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(
-                            value = termInput,
-                            onValueChange = { termInput = it },
-                            label = { Text("Term") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        OutlinedTextField(
-                            value = spokenInput,
-                            onValueChange = { spokenInput = it },
-                            label = { Text("Say as") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
+                        OutlinedTextField(value = termInput, onValueChange = { termInput = it }, label = { Text("Term") }, singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = spokenInput, onValueChange = { spokenInput = it }, label = { Text("Say as") }, singleLine = true, modifier = Modifier.weight(1f))
                         IconButton(onClick = {
                             if (termInput.isNotBlank() && spokenInput.isNotBlank()) {
                                 onAddPronunciation(termInput, spokenInput)
@@ -343,9 +418,7 @@ fun RoutineScreen(
         items(pronunciations, key = { it.id }) { entry ->
             GlassCard {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -360,21 +433,6 @@ fun RoutineScreen(
             }
         }
         item { Spacer(Modifier.height(12.dp)) }
-    }
-}
-
-@Composable
-private fun ScheduleRow(title: String, time: String, note: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column {
-            Text(title, style = MaterialTheme.typography.titleSmall)
-            Text(note, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        StatusPill(text = time, color = StatusAmber)
     }
 }
 

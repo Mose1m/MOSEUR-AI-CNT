@@ -130,6 +130,7 @@ fun CoreScreen(
     onSpeakMessage: (String) -> Unit,
     onClearMessages: () -> Unit,
     onOpenMasterSpec: () -> Unit,
+    isLiveGeminiEnabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     var inputText by remember { mutableStateOf("") }
@@ -151,7 +152,10 @@ fun CoreScreen(
             QuickControlItem("Bluetooth", "open bluetooth settings", Icons.Default.Bluetooth),
             QuickControlItem("Camera", "open camera", Icons.Default.CameraAlt),
             QuickControlItem("Battery", "battery status", Icons.Default.BatteryChargingFull),
-            QuickControlItem("Maps", "open maps", Icons.Default.Map)
+            QuickControlItem("Maps", "open maps", Icons.Default.Map),
+            QuickControlItem("Home", "go home", Icons.Default.Settings),
+            QuickControlItem("Back", "go back", Icons.Default.Settings),
+            QuickControlItem("Shot", "take screenshot", Icons.Default.CameraAlt)
         )
     }
 
@@ -183,7 +187,7 @@ fun CoreScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "HEY MOSEUR",
+                                text = "HEY ${settings.assistantName.uppercase()}",
                                 style = MaterialTheme.typography.headlineSmall,
                                 color = MaterialTheme.colorScheme.onBackground
                             )
@@ -251,8 +255,8 @@ fun CoreScreen(
                             Text(
                                 text = when {
                                     partialTranscript.isNotBlank() -> partialTranscript
-                                    isListening -> "Listening… say \"Hey Moseur\" or a command"
-                                    settings.wakePhraseEnabled -> "Wake-word active while open • tap core to speak"
+                                    isListening -> "Listening hands-free… just say \"${settings.assistantName}\" or speak"
+                                    settings.wakePhraseEnabled -> "Hands-free wake active • say \"${settings.assistantName}\" anytime"
                                     else -> "Tap the core to speak in EN, Hindi, Bengali or Hinglish"
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
@@ -439,8 +443,12 @@ fun CoreScreen(
                                 )
                                 Spacer(Modifier.height(4.dp))
                                 StatusPill(
-                                    text = "Gemini AI offline • Placeholder mode (requires Firebase)",
-                                    color = StatusAmber
+                                    text = if (isLiveGeminiEnabled) {
+                                        "Gemini AI Live • Hands-free \"${settings.assistantName}\" ready"
+                                    } else {
+                                        "Gemini AI offline • Placeholder mode"
+                                    },
+                                    color = if (isLiveGeminiEnabled) StatusEmerald else StatusAmber
                                 )
                             }
                         }
@@ -539,9 +547,11 @@ private fun MessageCard(
     val timeStr = remember(msg.timestamp) {
         SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(msg.timestamp))
     }
+    val isError = !isUser && msg.taskState == "FAILED"
     GlassCard(
         containerColor = if (isUser) SurfaceLevel3.copy(alpha = 0.7f) else SurfaceLevel1,
         borderColor = when {
+            isError -> SharinganCrimson.copy(alpha = 0.6f)
             msg.isPlaceholderAi -> StatusAmber.copy(alpha = 0.5f)
             !isUser && msg.taskState == "SUCCEEDED" -> StatusEmerald.copy(alpha = 0.35f)
             else -> HairlineBorder
@@ -576,8 +586,15 @@ private fun MessageCard(
                     if (!isUser) {
                         StatusPill(
                             text = msg.pathLabel,
-                            color = if (msg.isPlaceholderAi) StatusAmber else StatusEmerald,
-                            icon = if (msg.isPlaceholderAi) Icons.Default.Settings else Icons.Default.CheckCircle
+                            color = when {
+                                isError -> SharinganCrimson
+                                msg.isPlaceholderAi -> StatusAmber
+                                else -> StatusEmerald
+                            },
+                            icon = when {
+                                isError || msg.isPlaceholderAi -> Icons.Default.Settings
+                                else -> Icons.Default.CheckCircle
+                            }
                         )
                     }
                 }

@@ -15,8 +15,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccessibilityNew
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material3.Button
@@ -56,11 +58,18 @@ fun SystemScreen(
     settings: MusiSettings,
     hasMicPermission: Boolean,
     hasNotifPermission: Boolean,
+    isBackgroundWakeRunning: Boolean,
+    isAccessibilityEnabled: Boolean,
     connectors: List<ConnectorHealth>,
     auditLogs: List<AuditLogEntity>,
     onUpdateSettings: ((MusiSettings) -> MusiSettings) -> Unit,
     onRequestMicPermission: () -> Unit,
     onRequestNotifPermission: () -> Unit,
+    onStartBackgroundWake: () -> Unit,
+    onStopBackgroundWake: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
+    onOpenBatteryOptimization: () -> Unit,
+    onTestCommand: (String) -> Unit,
     onEmergencyStop: () -> Unit,
     onClearAuditLogs: () -> Unit,
     onOpenMasterSpec: () -> Unit,
@@ -79,16 +88,90 @@ fun SystemScreen(
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
-                    text = "INR ${settings.spendingLimitInr} spending cap • least-privilege Android control",
+                    text = "Background Wake • Accessibility Control • Permissions • Audit Log",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
 
+        // Background Wake Service Card
+        item {
+            GlassCard(borderColor = (if (isBackgroundWakeRunning) StatusEmerald else OpticalCyan).copy(alpha = 0.55f)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SectionHeader(
+                        title = "Background Wake Service",
+                        subtitle = "Keeps listening for \"${settings.assistantName}\" even when app is minimized or closed",
+                        trailing = { Icon(Icons.Default.Mic, contentDescription = null, tint = if (isBackgroundWakeRunning) StatusEmerald else OpticalCyan) }
+                    )
+                    StatusPill(
+                        text = if (isBackgroundWakeRunning) "RUNNING IN BACKGROUND" else "STOPPED",
+                        color = if (isBackgroundWakeRunning) StatusEmerald else StatusAmber
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                if (!hasMicPermission) onRequestMicPermission()
+                                else if (isBackgroundWakeRunning) onStopBackgroundWake()
+                                else onStartBackgroundWake()
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isBackgroundWakeRunning) SharinganCrimson else OpticalCyan
+                            ),
+                            modifier = Modifier.weight(1f).testTag("toggle_bg_wake_button")
+                        ) {
+                            Text(if (isBackgroundWakeRunning) "Stop Background" else "Start Background")
+                        }
+                        OutlinedButton(
+                            onClick = onOpenBatteryOptimization,
+                            modifier = Modifier.testTag("battery_opt_button")
+                        ) {
+                            Text("Keep Alive")
+                        }
+                    }
+                    Text(
+                        text = "Tip: Tap 'Keep Alive' to exempt ${settings.assistantName} from aggressive OEM battery killing. A persistent notification with Stop stays visible while active.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        // Accessibility Full Phone Control Card
+        item {
+            GlassCard(borderColor = (if (isAccessibilityEnabled) StatusEmerald else StatusAmber).copy(alpha = 0.55f)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SectionHeader(
+                        title = "Full Mobile Control (Accessibility)",
+                        subtitle = "Home, Back, Recents, Notifications, Quick Settings, Screenshot, Lock, Scroll & Tap-by-Text",
+                        trailing = { Icon(Icons.Default.AccessibilityNew, contentDescription = null, tint = if (isAccessibilityEnabled) StatusEmerald else StatusAmber) }
+                    )
+                    StatusPill(
+                        text = if (isAccessibilityEnabled) "ACCESSIBILITY ENABLED" else "NOT ENABLED",
+                        color = if (isAccessibilityEnabled) StatusEmerald else StatusAmber
+                    )
+                    Button(
+                        onClick = onOpenAccessibilitySettings,
+                        modifier = Modifier.fillMaxWidth().testTag("enable_accessibility_button")
+                    ) {
+                        Text(if (isAccessibilityEnabled) "Open Accessibility Settings" else "Enable Accessibility Permission")
+                    }
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf("Home" to "go home", "Back" to "go back", "Recents" to "recent apps", "Shot" to "take screenshot", "Scroll ↓" to "scroll down").forEach { (lbl, cmd) ->
+                            OutlinedButton(onClick = { onTestCommand(cmd) }) { Text(lbl) }
+                        }
+                    }
+                }
+            }
+        }
+
         // Converted Mobile Master Prompt Card
         item {
-            GlassCard(borderColor = OpticalCyan.copy(alpha = 0.5f)) {
+            GlassCard(borderColor = OpticalCyan.copy(alpha = 0.45f)) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     SectionHeader(
                         title = "Hey Moseur Mobile Master Prompt v2.0",
@@ -159,23 +242,8 @@ fun SystemScreen(
             GlassCard {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Runtime Permissions", style = MaterialTheme.typography.titleMedium)
-                    PermissionRow(
-                        name = "Microphone (RECORD_AUDIO)",
-                        granted = hasMicPermission,
-                        note = "Required for Hey Moseur voice recognition",
-                        onGrant = onRequestMicPermission
-                    )
-                    PermissionRow(
-                        name = "Notifications (POST_NOTIFICATIONS)",
-                        granted = hasNotifPermission,
-                        note = "Optional for routine reminders",
-                        onGrant = onRequestNotifPermission
-                    )
-                    Text(
-                        text = "Play Policy Safe: Zero storage permissions (uses Photo Picker), ACTION_DIAL instead of CALL_PHONE, ACTION_SENDTO instead of SEND_SMS.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    PermissionRow("Microphone (RECORD_AUDIO)", hasMicPermission, "Required for Hey Moseur voice recognition", onRequestMicPermission)
+                    PermissionRow("Notifications (POST_NOTIFICATIONS)", hasNotifPermission, "Needed for background wake notification", onRequestNotifPermission)
                 }
             }
         }
@@ -266,12 +334,7 @@ fun SystemScreen(
 }
 
 @Composable
-private fun PermissionRow(
-    name: String,
-    granted: Boolean,
-    note: String,
-    onGrant: () -> Unit
-) {
+private fun PermissionRow(name: String, granted: Boolean, note: String, onGrant: () -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -281,10 +344,7 @@ private fun PermissionRow(
             Text(name, style = MaterialTheme.typography.titleSmall)
             Text(note, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (granted) {
-            StatusPill(text = "Granted", color = StatusEmerald)
-        } else {
-            OutlinedButton(onClick = onGrant) { Text("Grant") }
-        }
+        if (granted) StatusPill(text = "Granted", color = StatusEmerald)
+        else OutlinedButton(onClick = onGrant) { Text("Grant") }
     }
 }

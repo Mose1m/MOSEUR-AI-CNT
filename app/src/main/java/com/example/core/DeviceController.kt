@@ -49,6 +49,9 @@ class DeviceController(private val context: Context) {
             is ParsedCommand.MediaControl -> dispatchMediaKey(command.action)
             ParsedCommand.OpenCamera -> openCamera()
             is ParsedCommand.AddCalendarEvent -> addCalendarEvent(command.title, command.notes)
+            is ParsedCommand.AccessibilityAction -> runAccessibilityAction(command.action)
+            is ParsedCommand.TapOnScreen -> runTapOnScreen(command.query)
+            is ParsedCommand.PlayYouTubeMusic -> playYouTubeMusic(command.query)
             else -> ExecutionResult(
                 actionName = "NOOP",
                 target = "Local",
@@ -273,6 +276,86 @@ class DeviceController(private val context: Context) {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return launchIntent(intent, "CALENDAR_DRAFT", title, "Opening Calendar to add '$title'.")
+    }
+
+    private fun playYouTubeMusic(query: String): ExecutionResult {
+        val q = query.trim().ifBlank { "trending music" }
+        val intent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+            putExtra(android.app.SearchManager.QUERY, q)
+            setPackage("com.google.android.youtube")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching {
+            if (intent.resolveActivity(context.packageManager) != null) {
+                context.startActivity(intent)
+                return ExecutionResult("PLAY_MUSIC", q, TaskExecutionState.SUCCEEDED, "Playing '$q' on YouTube.", "MEDIA_PLAY_FROM_SEARCH")
+            }
+        }
+        return searchYouTube(q)
+    }
+
+    private fun runAccessibilityAction(action: String): ExecutionResult {
+        val service = MoseurAccessibilityService.getInstance()
+            ?: return ExecutionResult(
+                actionName = "ACCESSIBILITY",
+                target = action,
+                state = TaskExecutionState.BLOCKED,
+                spokenReply = "Enable Moseur Accessibility Service in System tab first.",
+                evidence = "Service not enabled"
+            )
+        val ok = when (action) {
+            "home" -> service.goHome()
+            "back" -> service.goBack()
+            "recents" -> service.openRecents()
+            "notifications" -> service.openNotifications()
+            "quick_settings" -> service.openQuickSettings()
+            "screenshot" -> service.takeScreenshot()
+            "lock" -> service.lockScreen()
+            "scroll_down" -> service.scroll(down = true)
+            "scroll_up" -> service.scroll(down = false)
+            else -> false
+        }
+        return ExecutionResult(
+            actionName = "ACCESSIBILITY_${action.uppercase()}",
+            target = action,
+            state = if (ok) TaskExecutionState.SUCCEEDED else TaskExecutionState.FAILED,
+            spokenReply = if (ok) "Done: $action." else "Could not perform $action on this Android version.",
+            evidence = "MoseurAccessibilityService.$action()=$ok"
+        )
+    }
+
+    private fun runTapOnScreen(query: String): ExecutionResult {
+        val service = MoseurAccessibilityService.getInstance()
+            ?: return ExecutionResult(
+                actionName = "TAP_TEXT",
+                target = query,
+                state = TaskExecutionState.BLOCKED,
+                spokenReply = "Enable Moseur Accessibility Service in System tab to tap buttons.",
+                evidence = "Service not enabled"
+            )
+        val ok = service.tapByText(query)
+        return ExecutionResult(
+            actionName = "TAP_TEXT",
+            target = query,
+            state = if (ok) TaskExecutionState.SUCCEEDED else TaskExecutionState.FAILED,
+            spokenReply = if (ok) "Tapped '$query'." else "Could not find clickable '$query' on screen.",
+            evidence = "tapByText($query)=$ok"
+        )
+    }
+
+    fun openAccessibilitySettings(): ExecutionResult {
+        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return launchIntent(intent, "OPEN_ACCESSIBILITY", "Accessibility Settings", "Enable Hey Moseur in Accessibility Settings.")
+    }
+
+    fun openBatteryOptimizationSettings(): ExecutionResult {
+        val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+            data = Uri.parse("package:${context.packageName}")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return launchIntent(intent, "BATTERY_OPT", "Background Keep-Alive", "Allow background running without battery restrictions.")
     }
 
     fun shareText(title: String, content: String): ExecutionResult {

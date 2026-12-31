@@ -8,5 +8,6 @@
     <string name="cd_speak_response">Play spoken response</string>
     <string name="cd_copy_spec">Copy mobile master prompt</string>
     <string name="cd_share_spec">Share mobile master prompt</string>
-    <string name="ai_firebase_notice">AI responses are currently placeholder samples. Enable Firebase AI Logic in AI Studio to connect live Gemini reasoning.</string>
+    <string name="ai_firebase_notice">Powered by live Gemini AI via Firebase AI Logic.</string>
+    <string name="accessibility_service_description">Allows Hey Moseur to perform hands-free device navigation (Home, Back, Recents, Notifications, Quick Settings, Screenshot, Lock Screen, Scroll, and tapping visible buttons) strictly when you ask by voice.</string>
 </resources>

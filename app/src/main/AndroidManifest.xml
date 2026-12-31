@@ -3,19 +3,23 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Normal (install-time) permissions -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
-    <!-- Dangerous (runtime-requested) permissions strictly scoped to requested voice & alert features -->
+    <!-- Dangerous (runtime-requested) permissions strictly scoped to voice & alert features -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- Optional hardware feature declarations so tablets/emulators without torch/mic remain installable -->
+    <!-- Optional hardware features -->
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <uses-feature android:name="android.hardware.camera.flash" android:required="false" />
 
-    <!-- Package visibility queries (Play Policy compliant alternative to QUERY_ALL_PACKAGES) -->
+    <!-- Package visibility queries -->
     <queries>
         <intent>
             <action android:name="android.speech.RecognitionService" />
@@ -50,6 +54,7 @@
             <data android:mimeType="vnd.android.cursor.item/event" />
         </intent>
         <package android:name="com.google.android.youtube" />
+        <package android:name="com.google.android.apps.youtube.music" />
         <package android:name="com.android.chrome" />
         <package android:name="com.google.android.apps.maps" />
         <package android:name="com.whatsapp" />
@@ -70,6 +75,7 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.MyApplication">
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -80,12 +86,32 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Allow Hey Musi to respond to Android Assist / voice shortcuts if invoked -->
             <intent-filter>
                 <action android:name="android.intent.action.ASSIST" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+
+        <!-- Android 14+ Compliant Background Microphone Wake Service -->
+        <service
+            android:name=".core.MoseurWakeService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+
+        <!-- Owner-enabled Accessibility Service for full hands-free device control -->
+        <service
+            android:name=".core.MoseurAccessibilityService"
+            android:exported="true"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/moseur_accessibility_service" />
+        </service>
+
     </application>
 
 </manifest>
