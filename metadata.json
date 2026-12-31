@@ -1,0 +1,6 @@
+{
+  "name": "Hey Moseur",
+  "description": "Autonomous mobile voice intelligence and Android control assistant inspired by Project ITACHI, built for Hey Moseur hands-free control.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

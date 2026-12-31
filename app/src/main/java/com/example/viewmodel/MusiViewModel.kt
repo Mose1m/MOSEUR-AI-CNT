@@ -1,0 +1,727 @@
+package com.example.viewmodel
+
+import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.ai.AiRepository
+import com.example.ai.PlaceholderAiRepository
+import com.example.core.CortexCommandRouter
+import com.example.core.DeviceController
+import com.example.core.DeviceTelemetryReader
+import com.example.core.PredictEngine
+import com.example.core.VoiceEngine
+import com.example.data.MusiRepository
+import com.example.data.PreferencesStore
+import com.example.data.local.AuditLogEntity
+import com.example.data.local.ChatMessageEntity
+import com.example.data.local.MemoryEntity
+import com.example.data.local.MusiDatabase
+import com.example.data.local.PronunciationEntity
+import com.example.data.local.ResearchIdeaEntity
+import com.example.data.local.SponsorEntity
+import com.example.data.local.TaskEntity
+import com.example.data.local.VideoProjectEntity
+import com.example.model.AppTab
+import com.example.model.AutonomyMode
+import com.example.model.ConnectorHealth
+import com.example.model.ConnectorState
+import com.example.model.DeviceTelemetry
+import com.example.model.MusiSettings
+import com.example.model.OpticalCoreState
+import com.example.model.OpticalStyle
+import com.example.model.ParsedCommand
+import com.example.model.PendingApprovalAction
+import com.example.model.RiskAlert
+import com.example.model.TaskExecutionState
+import com.example.model.VideoStage
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+
+class MusiViewModel(application: Application) : AndroidViewModel(application) {
+    private val appContext = application.applicationContext
+    private val database = MusiDatabase.getInstance(appContext)
+    private val repository = MusiRepository(database.musiDao())
+    private val prefsStore = PreferencesStore(appContext)
+    private val aiRepository: AiRepository = PlaceholderAiRepository()
+    private val deviceController = DeviceController(appContext)
+    private val telemetryReader = DeviceTelemetryReader(appContext)
+
+    val settings: StateFlow<MusiSettings> = prefsStore.settings
+
+    val tasks: StateFlow<List<TaskEntity>> = repository.tasks
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val videos: StateFlow<List<VideoProjectEntity>> = repository.videos
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val sponsors: StateFlow<List<SponsorEntity>> = repository.sponsors
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val memories: StateFlow<List<MemoryEntity>> = repository.memories
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val auditLogs: StateFlow<List<AuditLogEntity>> = repository.auditLogs
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val messages: StateFlow<List<ChatMessageEntity>> = repository.messages
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val pronunciations: StateFlow<List<PronunciationEntity>> = repository.pronunciations
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val researchIdeas: StateFlow<List<ResearchIdeaEntity>> = repository.researchIdeas
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _selectedTab = MutableStateFlow(AppTab.CORE)
+    val selectedTab: StateFlow<AppTab> = _selectedTab.asStateFlow()
+
+    private val _telemetry = MutableStateFlow(telemetryReader.read(false))
+    val telemetry: StateFlow<DeviceTelemetry> = _telemetry.asStateFlow()
+
+    private val _coreState = MutableStateFlow(OpticalCoreState.AMBIENT)
+    val coreState: StateFlow<OpticalCoreState> = _coreState.asStateFlow()
+
+    private val _isListening = MutableStateFlow(false)
+    val isListening: StateFlow<Boolean> = _isListening.asStateFlow()
+
+    private val _partialTranscript = MutableStateFlow("")
+    val partialTranscript: StateFlow<String> = _partialTranscript.asStateFlow()
+
+    private val _rmsLevel = MutableStateFlow(0f)
+    val rmsLevel: StateFlow<Float> = _rmsLevel.asStateFlow()
+
+    private val _pendingApproval = MutableStateFlow<PendingApprovalAction?>(null)
+    val pendingApproval: StateFlow<PendingApprovalAction?> = _pendingApproval.asStateFlow()
+
+    private val _toastMessage = MutableStateFlow<String?>(null)
+    val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
+
+    private val _showMasterSpecSheet = MutableStateFlow(false)
+    val showMasterSpecSheet: StateFlow<Boolean> = _showMasterSpecSheet.asStateFlow()
+
+    private val _masterSpecText = MutableStateFlow("")
+    val masterSpecText: StateFlow<String> = _masterSpecText.asStateFlow()
+
+    private val _focusSecondsLeft = MutableStateFlow(25 * 60)
+    val focusSecondsLeft: StateFlow<Int> = _focusSecondsLeft.asStateFlow()
+
+    private val _focusRunning = MutableStateFlow(false)
+    val focusRunning: StateFlow<Boolean> = _focusRunning.asStateFlow()
+
+    private var focusJob: Job? = null
+    private var lastCommandJob: Job? = null
+
+    val riskAlerts: StateFlow<List<RiskAlert>> = combine(tasks, videos, sponsors, _telemetry) { t, v, s, tel ->
+        PredictEngine.analyze(t, v, s, tel)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val voiceEngine = VoiceEngine(
+        context = appContext,
+        onListeningStateChanged = { listening ->
+            _isListening.value = listening
+            if (listening) {
+                _coreState.value = OpticalCoreState.LISTENING
+            } else if (_coreState.value == OpticalCoreState.LISTENING) {
+                _coreState.value = restingCoreState()
+            }
+        },
+        onPartialTranscript = { _partialTranscript.value = it },
+        onFinalTranscript = { transcript ->
+            _partialTranscript.value = ""
+            handleVoiceTranscript(transcript)
+        },
+        onRmsLevel = { _rmsLevel.value = it },
+        onVoiceError = { msg ->
+            _toastMessage.value = msg
+            _coreState.value = restingCoreState()
+        },
+        shouldAutoRestartWakeLoop = {
+            settings.value.wakePhraseEnabled && !settings.value.privacyPaused && !settings.value.isSpeechSuppressed
+        },
+        isQuietSuppressed = { settings.value.isSpeechSuppressed }
+    )
+
+    init {
+        viewModelScope.launch {
+            repository.ensureDefaultPronunciations()
+            loadMasterSpecFromAssets()
+        }
+        viewModelScope.launch {
+            combine(settings, pronunciations) { cfg, dict -> cfg to dict }.collect { (cfg, dict) ->
+                voiceEngine.updateVoicePreferences(
+                    locale = cfg.voiceLocale,
+                    rate = cfg.ttsSpeechRate,
+                    pitch = cfg.ttsPitch,
+                    dictionary = dict
+                )
+            }
+        }
+        refreshTelemetry()
+    }
+
+    private fun restingCoreState(): OpticalCoreState {
+        val cfg = settings.value
+        return when {
+            cfg.privacyPaused -> OpticalCoreState.PAUSED
+            cfg.isSpeechSuppressed -> OpticalCoreState.QUIET
+            cfg.advancedVisualRequested -> OpticalCoreState.ADVANCED
+            else -> OpticalCoreState.AMBIENT
+        }
+    }
+
+    fun selectTab(tab: AppTab) {
+        _selectedTab.value = tab
+        if (tab == AppTab.ROUTINE || tab == AppTab.SYSTEM) refreshTelemetry()
+    }
+
+    fun refreshTelemetry() {
+        _telemetry.value = telemetryReader.read(deviceController.isTorchOn())
+    }
+
+    fun clearToast() {
+        _toastMessage.value = null
+    }
+
+    fun updateSettings(transform: (MusiSettings) -> MusiSettings) {
+        prefsStore.update(transform)
+        _coreState.value = restingCoreState()
+    }
+
+    fun startSingleVoiceListen() {
+        if (settings.value.privacyPaused) {
+            _toastMessage.value = "Privacy Pause is active. Resume observation first."
+            return
+        }
+        voiceEngine.playTone("wake", settings.value.audioTactility)
+        voiceEngine.startListening(settings.value.voiceLocale)
+    }
+
+    fun stopVoiceListen() {
+        voiceEngine.stopListening()
+        _coreState.value = restingCoreState()
+    }
+
+    fun toggleWakeWordLoop(enabled: Boolean) {
+        updateSettings { it.copy(wakePhraseEnabled = enabled) }
+        if (enabled && !settings.value.privacyPaused) {
+            voiceEngine.playTone("wake", settings.value.audioTactility)
+            voiceEngine.startListening(settings.value.voiceLocale)
+            _toastMessage.value = "Hey Moseur listening active while app is open."
+        } else {
+            voiceEngine.stopListening()
+        }
+    }
+
+    private fun handleVoiceTranscript(transcript: String) {
+        val wakeRequired = settings.value.wakePhraseEnabled
+        if (wakeRequired && !CortexCommandRouter.hasWakePhrase(transcript)) {
+            // In wake-word loop, ignore casual speech that does not address Moseur
+            _partialTranscript.value = "Heard: \"${transcript.take(36)}\" (say \"Hey Moseur...\")"
+            voiceEngine.startListening(settings.value.voiceLocale)
+            return
+        }
+        submitCommand(transcript)
+    }
+
+    fun emergencyStop() {
+        lastCommandJob?.cancel()
+        voiceEngine.emergencyStop()
+        updateSettings { it.copy(wakePhraseEnabled = false) }
+        _pendingApproval.value = null
+        _coreState.value = OpticalCoreState.PAUSED
+        voiceEngine.playTone("stop", settings.value.audioTactility)
+        viewModelScope.launch {
+            repository.logAudit(
+                triggerText = "Emergency Stop button",
+                actionName = "EMERGENCY_STOP",
+                target = "Voice / Queue",
+                stateName = TaskExecutionState.CANCELLED.name,
+                permissionNote = "Owner Override",
+                evidence = "SpeechRecognizer stopped, TTS silenced, pending actions cleared."
+            )
+            _toastMessage.value = "Emergency Stop: voice and pending actions halted."
+        }
+    }
+
+    fun submitCommand(rawInput: String) {
+        val trimmed = rawInput.trim()
+        if (trimmed.isBlank()) return
+        if (settings.value.privacyPaused) {
+            _toastMessage.value = "Privacy Pause is enabled. Disable it in System to execute commands."
+            return
+        }
+        val parsed = CortexCommandRouter.parse(trimmed)
+        lastCommandJob?.cancel()
+        lastCommandJob = viewModelScope.launch {
+            repository.addMessage(sender = "USER", text = trimmed, pathLabel = "INPUT", taskState = "QUEUED")
+            val needsApproval = requiresApproval(parsed, settings.value.autonomyMode)
+            if (needsApproval) {
+                val summary = approvalSummary(parsed)
+                _pendingApproval.value = PendingApprovalAction(
+                    triggerText = trimmed,
+                    summary = summary,
+                    targetDescription = targetDescription(parsed),
+                    command = parsed
+                )
+                _coreState.value = OpticalCoreState.THINKING
+                voiceEngine.playTone("warn", settings.value.audioTactility)
+                repository.addMessage(
+                    sender = "MUSI",
+                    text = "Approval required before executing: $summary",
+                    pathLabel = "GUARDIAN",
+                    taskState = TaskExecutionState.WAITING_FOR_APPROVAL.name
+                )
+                repository.logAudit(
+                    triggerText = trimmed,
+                    actionName = parsed::class.simpleName.orEmpty(),
+                    target = targetDescription(parsed),
+                    stateName = TaskExecutionState.WAITING_FOR_APPROVAL.name,
+                    permissionNote = "Autonomy=${settings.value.autonomyMode.label}",
+                    evidence = "Held for explicit owner confirmation"
+                )
+            } else {
+                executeParsedCommand(trimmed, parsed)
+            }
+        }
+    }
+
+    fun approvePendingAction() {
+        val action = _pendingApproval.value ?: return
+        _pendingApproval.value = null
+        viewModelScope.launch { executeParsedCommand(action.triggerText, action.command) }
+    }
+
+    fun cancelPendingAction() {
+        val action = _pendingApproval.value ?: return
+        _pendingApproval.value = null
+        _coreState.value = restingCoreState()
+        viewModelScope.launch {
+            repository.logAudit(
+                triggerText = action.triggerText,
+                actionName = action.command::class.simpleName.orEmpty(),
+                target = action.targetDescription,
+                stateName = TaskExecutionState.CANCELLED.name,
+                permissionNote = "Declined by owner",
+                evidence = "Cancelled before execution"
+            )
+            repository.addMessage(
+                sender = "MUSI",
+                text = "Cancelled: ${action.summary}",
+                pathLabel = "GUARDIAN",
+                taskState = TaskExecutionState.CANCELLED.name
+            )
+        }
+    }
+
+    private fun requiresApproval(command: ParsedCommand, mode: AutonomyMode): Boolean {
+        val alwaysConfirm = command is ParsedCommand.DialNumber ||
+            command is ParsedCommand.SendSmsDraft ||
+            command is ParsedCommand.SendEmailDraft ||
+            command is ParsedCommand.AddCalendarEvent
+        return when (mode) {
+            AutonomyMode.OBSERVER -> command !is ParsedCommand.CheckBattery &&
+                command !is ParsedCommand.CheckStorage &&
+                command !is ParsedCommand.CheckTime &&
+                command !is ParsedCommand.MorningBriefing &&
+                command !is ParsedCommand.DeepAiQuery &&
+                command !is ParsedCommand.OpenMasterSpec
+            AutonomyMode.BALANCED -> alwaysConfirm
+            AutonomyMode.AUTONOMOUS -> command is ParsedCommand.SendSmsDraft || command is ParsedCommand.SendEmailDraft
+        }
+    }
+
+    private fun approvalSummary(command: ParsedCommand): String = when (command) {
+        is ParsedCommand.DialNumber -> "Open phone dialer for ${command.target.ifBlank { "a number" }}"
+        is ParsedCommand.SendSmsDraft -> "Open SMS draft (${command.message.take(40)})"
+        is ParsedCommand.SendEmailDraft -> "Prepare email draft: ${command.subject}"
+        is ParsedCommand.AddCalendarEvent -> "Open Calendar to add '${command.title}'"
+        is ParsedCommand.SetTorch -> if (command.enable) "Turn on flashlight" else "Turn off flashlight"
+        is ParsedCommand.OpenApp -> "Launch ${command.appName}"
+        else -> command::class.simpleName ?: "Device action"
+    }
+
+    private fun targetDescription(command: ParsedCommand): String = when (command) {
+        is ParsedCommand.OpenApp -> command.appName
+        is ParsedCommand.DialNumber -> command.target.ifBlank { "Dialer" }
+        is ParsedCommand.SearchYouTube -> command.query
+        is ParsedCommand.SearchWeb -> command.query
+        is ParsedCommand.SetAlarm -> "${command.hour}:${String.format("%02d", command.minute)}"
+        is ParsedCommand.AddTask -> command.title
+        is ParsedCommand.SaveMemory -> command.note.take(40)
+        else -> command::class.simpleName ?: "Local"
+    }
+
+    private suspend fun executeParsedCommand(triggerText: String, command: ParsedCommand) {
+        _coreState.value = OpticalCoreState.EXECUTING
+        when (command) {
+            is ParsedCommand.CheckBattery -> {
+                val tel = telemetryReader.read(deviceController.isTorchOn())
+                _telemetry.value = tel
+                val chargeNote = if (tel.isCharging) "and charging" else "on battery"
+                val reply = if (tel.batteryPercent >= 0) "Battery is at ${tel.batteryPercent}% ($chargeNote)." else "Battery telemetry unavailable."
+                recordVerified("BATTERY", "Telemetry", reply, "BatteryManager=${tel.batteryPercent}%", triggerText)
+            }
+            is ParsedCommand.CheckStorage -> {
+                val tel = telemetryReader.read(deviceController.isTorchOn())
+                _telemetry.value = tel
+                val reply = "Storage: ${String.format("%.1f", tel.freeStorageGb)} GB free out of ${String.format("%.0f", tel.totalStorageGb)} GB. RAM available: ${tel.availableRamMb} MB."
+                recordVerified("STORAGE", "StatFs", reply, "free=${String.format("%.1f", tel.freeStorageGb)}GB", triggerText)
+            }
+            is ParsedCommand.CheckTime -> {
+                val tel = telemetryReader.read(deviceController.isTorchOn())
+                _telemetry.value = tel
+                recordVerified("CLOCK", "System Time", "It is ${tel.currentTimeLabel} (${tel.currentTimezone}).", "Local clock", triggerText)
+            }
+            is ParsedCommand.MorningBriefing -> {
+                val tel = telemetryReader.read(deviceController.isTorchOn())
+                _telemetry.value = tel
+                val openTasks = tasks.value.count { !it.isDone }
+                val activeVideos = videos.value.count { it.stageName != VideoStage.PUBLISHED.name }
+                val reply = "Hey Moseur briefing at ${tel.currentTimeLabel}. Battery ${tel.batteryPercent}%, ${tel.networkLabel}. You have $openTasks open task(s) and $activeVideos active video project(s). Personal window: ${settings.value.personalTimeRange}, Work start: ${settings.value.workStartTime}."
+                recordVerified("BRIEFING", "Daily Status", reply, "tasks=$openTasks, videos=$activeVideos", triggerText)
+            }
+            is ParsedCommand.AddTask -> {
+                repository.addTask(title = command.title, priority = "NORMAL", dueLabel = "Today")
+                recordVerified("ADD_TASK", command.title, "Added task: \"${command.title}\".", "Inserted into Room tasks", triggerText)
+            }
+            is ParsedCommand.SaveMemory -> {
+                repository.addMemory(
+                    title = command.note.take(36),
+                    content = command.note,
+                    category = "DECISION",
+                    source = "Voice / Owner",
+                    confirmationStatus = "CONFIRMED"
+                )
+                recordVerified("SAVE_MEMORY", "Room Memory", "Saved to confirmed memory: \"${command.note.take(80)}\".", "Inserted into Room memories", triggerText)
+            }
+            is ParsedCommand.ToggleSharingan -> {
+                val nextStyle = if (settings.value.opticalStyle == OpticalStyle.MUSI_CORE) OpticalStyle.SHARINGAN else OpticalStyle.MUSI_CORE
+                updateSettings { it.copy(opticalStyle = nextStyle) }
+                recordVerified("OPTICAL_CORE", nextStyle.label, "Optical Core switched to ${nextStyle.label}.", "UI mode updated", triggerText)
+            }
+            is ParsedCommand.OpenMasterSpec -> {
+                openMasterSpecSheet()
+                recordVerified("MASTER_SPEC", "Blueprint", "Opened the converted Hey Moseur Mobile Master Specification.", "Loaded asset markdown", triggerText)
+            }
+            is ParsedCommand.DeepAiQuery -> {
+                _coreState.value = if (settings.value.opticalStyle == OpticalStyle.SHARINGAN) OpticalCoreState.ADVANCED else OpticalCoreState.THINKING
+                val reply = aiRepository.respond(command.prompt, settings.value.voiceLocale)
+                repository.addMessage(
+                    sender = "MUSI",
+                    text = reply.text,
+                    pathLabel = reply.sourceLabel,
+                    taskState = TaskExecutionState.SUCCEEDED.name,
+                    isPlaceholderAi = reply.isPlaceholder
+                )
+                repository.logAudit(
+                    triggerText = triggerText,
+                    actionName = "AI_QUERY",
+                    target = if (aiRepository.isLiveGeminiEnabled) "Gemini AI" else "Placeholder AI",
+                    stateName = TaskExecutionState.SUCCEEDED.name,
+                    permissionNote = "INR 0 Guard",
+                    evidence = if (reply.isPlaceholder) "Returned honest placeholder (Firebase disabled)" else "Live AI reply"
+                )
+                voiceEngine.speak(reply.text)
+                delay(700L)
+                _coreState.value = restingCoreState()
+            }
+            else -> {
+                val res = deviceController.execute(command)
+                if (res.newTorchState != null) {
+                    _telemetry.value = _telemetry.value.copy(torchOn = res.newTorchState)
+                }
+                repository.addMessage(
+                    sender = "MUSI",
+                    text = "${res.spokenReply} (${res.state.label})",
+                    pathLabel = "FAST_PATH",
+                    taskState = res.state.name
+                )
+                repository.logAudit(
+                    triggerText = triggerText,
+                    actionName = res.actionName,
+                    target = res.target,
+                    stateName = res.state.name,
+                    permissionNote = "Autonomy=${settings.value.autonomyMode.label}",
+                    evidence = res.evidence
+                )
+                voiceEngine.playTone(if (res.state == TaskExecutionState.SUCCEEDED) "ok" else "warn", settings.value.audioTactility)
+                voiceEngine.speak(res.spokenReply)
+                _coreState.value = if (res.state == TaskExecutionState.SUCCEEDED) OpticalCoreState.VERIFIED else restingCoreState()
+                delay(900L)
+                _coreState.value = restingCoreState()
+            }
+        }
+    }
+
+    private suspend fun recordVerified(action: String, target: String, reply: String, evidence: String, trigger: String) {
+        repository.addMessage(
+            sender = "MUSI",
+            text = reply,
+            pathLabel = "FAST_PATH",
+            taskState = TaskExecutionState.SUCCEEDED.name
+        )
+        repository.logAudit(
+            triggerText = trigger,
+            actionName = action,
+            target = target,
+            stateName = TaskExecutionState.SUCCEEDED.name,
+            permissionNote = "Local Fast Path",
+            evidence = evidence
+        )
+        voiceEngine.playTone("ok", settings.value.audioTactility)
+        voiceEngine.speak(reply)
+        _coreState.value = OpticalCoreState.VERIFIED
+        delay(800L)
+        _coreState.value = restingCoreState()
+    }
+
+    fun inspectPickedImage(uri: Uri) {
+        val label = resolveFileName(uri) ?: "Picked image"
+        viewModelScope.launch {
+            _coreState.value = OpticalCoreState.THINKING
+            repository.addMessage(
+                sender = "USER",
+                text = "Inspect image: $label",
+                pathLabel = "VISION_INPUT",
+                taskState = "QUEUED",
+                imageUri = uri.toString()
+            )
+            val reply = aiRepository.analyzeImage(label, "Inspect this creator/mobile screenshot", settings.value.voiceLocale)
+            repository.addMessage(
+                sender = "MUSI",
+                text = reply.text,
+                pathLabel = reply.sourceLabel,
+                taskState = TaskExecutionState.SUCCEEDED.name,
+                isPlaceholderAi = reply.isPlaceholder
+            )
+            repository.logAudit(
+                triggerText = "Photo Picker ($label)",
+                actionName = "VISION_INSPECT",
+                target = label,
+                stateName = TaskExecutionState.SUCCEEDED.name,
+                permissionNote = "Zero-Permission Photo Picker",
+                evidence = if (reply.isPlaceholder) "Placeholder response (Firebase required)" else "Live vision analysis"
+            )
+            voiceEngine.speak(reply.text)
+            delay(500L)
+            _coreState.value = restingCoreState()
+        }
+    }
+
+    private fun resolveFileName(uri: Uri): String? {
+        return runCatching {
+            appContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull()
+    }
+
+    fun speakMessage(text: String) {
+        voiceEngine.speak(text)
+    }
+
+    // Studio CRUD
+    fun addTask(title: String, detail: String, priority: String, due: String) {
+        if (title.isBlank()) return
+        viewModelScope.launch { repository.addTask(title, detail, priority, due) }
+    }
+
+    fun toggleTaskDone(task: TaskEntity) {
+        viewModelScope.launch { repository.updateTask(task.copy(isDone = !task.isDone)) }
+    }
+
+    fun deleteTask(task: TaskEntity) {
+        viewModelScope.launch { repository.deleteTask(task) }
+    }
+
+    fun addVideo(title: String, stage: String, targetDate: String, hours: Int, sponsor: String, notes: String) {
+        if (title.isBlank()) return
+        viewModelScope.launch { repository.addVideo(title, stage, targetDate, hours, sponsor, notes) }
+    }
+
+    fun advanceVideoStage(video: VideoProjectEntity) {
+        val current = runCatching { VideoStage.valueOf(video.stageName) }.getOrDefault(VideoStage.IDEA)
+        viewModelScope.launch { repository.updateVideo(video.copy(stageName = current.next().name)) }
+    }
+
+    fun deleteVideo(video: VideoProjectEntity) {
+        viewModelScope.launch { repository.deleteVideo(video) }
+    }
+
+    fun addSponsor(brand: String, deliverable: String, deadline: String, feeInr: Int, status: String, email: String, draft: String) {
+        if (brand.isBlank()) return
+        viewModelScope.launch { repository.addSponsor(brand, deliverable, deadline, feeInr, status, email, draft) }
+    }
+
+    fun updateSponsorStatus(sponsor: SponsorEntity, status: String) {
+        viewModelScope.launch { repository.updateSponsor(sponsor.copy(paymentStatus = status)) }
+    }
+
+    fun draftSponsorEmail(sponsor: SponsorEntity) {
+        val subject = "Follow-up: ${sponsor.brandName} - ${sponsor.deliverable}"
+        val body = sponsor.draftReply.ifBlank {
+            "Hi ${sponsor.brandName} team,\n\nQuick update regarding '${sponsor.deliverable}' (target: ${sponsor.deadlineLabel}). Please share confirmation on the next step.\n\nBest regards,"
+        }
+        val res = deviceController.openEmailDraft(sponsor.contactEmail, subject, body)
+        _toastMessage.value = res.spokenReply
+        viewModelScope.launch {
+            repository.logAudit(
+                triggerText = "Sponsor Email Draft",
+                actionName = res.actionName,
+                target = sponsor.brandName,
+                stateName = res.state.name,
+                permissionNote = "Draft only — never auto-sent",
+                evidence = res.evidence
+            )
+        }
+    }
+
+    fun deleteSponsor(sponsor: SponsorEntity) {
+        viewModelScope.launch { repository.deleteSponsor(sponsor) }
+    }
+
+    fun addMemory(title: String, content: String, category: String, status: String) {
+        if (title.isBlank() || content.isBlank()) return
+        viewModelScope.launch { repository.addMemory(title, content, category, "Owner Entry", status) }
+    }
+
+    fun correctMemory(existing: MemoryEntity, newContent: String, newStatus: String) {
+        if (newContent.isBlank()) return
+        viewModelScope.launch { repository.correctMemory(existing, newContent, newStatus) }
+    }
+
+    fun deleteMemory(memory: MemoryEntity) {
+        viewModelScope.launch { repository.deleteMemory(memory) }
+    }
+
+    fun addResearchIdea(title: String, angle: String, fit: String, effort: String, nextAction: String) {
+        if (title.isBlank()) return
+        viewModelScope.launch { repository.addResearchIdea(title, angle, fit, effort, nextAction) }
+    }
+
+    fun deleteResearchIdea(idea: ResearchIdeaEntity) {
+        viewModelScope.launch { repository.deleteResearchIdea(idea) }
+    }
+
+    fun addPronunciation(term: String, spoken: String) {
+        viewModelScope.launch { repository.addPronunciation(term, spoken) }
+    }
+
+    fun deletePronunciation(entry: PronunciationEntity) {
+        viewModelScope.launch { repository.deletePronunciation(entry) }
+    }
+
+    fun clearAuditLogs() {
+        viewModelScope.launch { repository.clearAuditLogs() }
+    }
+
+    fun clearChatHistory() {
+        viewModelScope.launch { repository.clearMessages() }
+    }
+
+    // Focus timer
+    fun startFocusTimer(minutes: Int = 25) {
+        focusJob?.cancel()
+        _focusSecondsLeft.value = minutes * 60
+        _focusRunning.value = true
+        voiceEngine.playTone("wake", settings.value.audioTactility)
+        focusJob = viewModelScope.launch {
+            while (_focusSecondsLeft.value > 0 && _focusRunning.value) {
+                delay(1000L)
+                _focusSecondsLeft.value -= 1
+            }
+            if (_focusSecondsLeft.value == 0) {
+                _focusRunning.value = false
+                voiceEngine.playTone("ok", settings.value.audioTactility)
+                voiceEngine.speak("Focus block completed. Great session.")
+                _toastMessage.value = "Focus block finished!"
+            }
+        }
+    }
+
+    fun pauseFocusTimer() {
+        _focusRunning.value = false
+        focusJob?.cancel()
+    }
+
+    fun resetFocusTimer(minutes: Int = 25) {
+        focusJob?.cancel()
+        _focusRunning.value = false
+        _focusSecondsLeft.value = minutes * 60
+    }
+
+    // Exports & Master Prompt Spec
+    fun exportMemoriesJson() {
+        val root = JSONObject()
+        val memArr = JSONArray()
+        memories.value.forEach { m ->
+            memArr.put(
+                JSONObject()
+                    .put("title", m.title)
+                    .put("content", m.content)
+                    .put("category", m.category)
+                    .put("status", m.confirmationStatus)
+                    .put("source", m.source)
+                    .put("correctionHistory", m.correctionHistory)
+            )
+        }
+        root.put("app", "Hey Moseur")
+        root.put("memories", memArr)
+        val res = deviceController.shareText("Hey Moseur Memory Export", root.toString(2))
+        _toastMessage.value = res.spokenReply
+    }
+
+    private fun loadMasterSpecFromAssets() {
+        val text = runCatching {
+            appContext.assets.open("MUSI_MOBILE_MASTER_PROMPT.md").bufferedReader().use { it.readText() }
+        }.getOrElse { "Mobile Master Prompt asset unavailable." }
+        _masterSpecText.value = text
+    }
+
+    fun openMasterSpecSheet() {
+        _showMasterSpecSheet.value = true
+    }
+
+    fun dismissMasterSpecSheet() {
+        _showMasterSpecSheet.value = false
+    }
+
+    fun copyMasterSpecToClipboard() {
+        val cm = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("Hey Moseur Mobile Master Prompt", _masterSpecText.value))
+        _toastMessage.value = "Mobile Master Prompt copied to clipboard."
+    }
+
+    fun shareMasterSpec() {
+        deviceController.shareText("Hey Moseur Mobile Master Prompt v2.0", _masterSpecText.value)
+    }
+
+    fun buildConnectorHealthList(hasMicPerm: Boolean, hasNotifPerm: Boolean): List<ConnectorHealth> {
+        return listOf(
+            ConnectorHealth("Android Intents", "Device Control", ConnectorState.READY_VIA_INTENT, "Torch, alarms, apps, dialer, drafts, YouTube, maps, settings"),
+            ConnectorHealth("SpeechRecognizer", "Voice Input", if (hasMicPerm) ConnectorState.ACTIVE else ConnectorState.NEEDS_PERMISSION, "On-device EN/HI/BN/Hinglish voice capture"),
+            ConnectorHealth("TextToSpeech", "Voice Output", ConnectorState.ACTIVE, "Local speech synthesis with pronunciation dictionary"),
+            ConnectorHealth("Room Local Memory", "Persistence", ConnectorState.ACTIVE, "Tasks, videos, sponsors, confirmed memories & audit logs"),
+            ConnectorHealth("Device Telemetry", "Hardware", ConnectorState.ACTIVE, "Battery, storage, RAM, refresh rate & network"),
+            ConnectorHealth("Photo Picker Vision", "Media", ConnectorState.READY_VIA_INTENT, "Zero-permission image picking (AI analysis needs Firebase)"),
+            ConnectorHealth("Notifications", "Alerts", if (hasNotifPerm) ConnectorState.ACTIVE else ConnectorState.NEEDS_PERMISSION, "Routine & focus reminders"),
+            ConnectorHealth("Gemini AI Logic", "Cloud AI", ConnectorState.REQUIRES_FIREBASE, "Declined during setup; AI queries return labeled placeholders"),
+            ConnectorHealth("Firestore Cloud Sync", "Cloud Sync", ConnectorState.REQUIRES_FIREBASE, "Disabled; memory remains safely local on device"),
+            ConnectorHealth("Gmail / Calendar API", "Google Workspace", ConnectorState.NOT_CONFIGURED, "Email/Calendar drafts work via local Android Intents"),
+            ConnectorHealth("YouTube / vidIQ / GitHub", "Creator APIs", ConnectorState.NOT_CONFIGURED, "OAuth connectors not yet connected")
+        )
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        focusJob?.cancel()
+        voiceEngine.release()
+    }
+}

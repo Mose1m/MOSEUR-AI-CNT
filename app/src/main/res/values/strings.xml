@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">Hey Moseur</string>
+    <string name="tagline">Autonomous Mobile Intelligence</string>
+    <string name="cd_optical_core">Hey Moseur optical core voice trigger</string>
+    <string name="cd_emergency_stop">Emergency stop all voice and tasks</string>
+    <string name="cd_pick_image">Pick image for visual inspection</string>
+    <string name="cd_send_command">Send command to Hey Moseur</string>
+    <string name="cd_speak_response">Play spoken response</string>
+    <string name="cd_copy_spec">Copy mobile master prompt</string>
+    <string name="cd_share_spec">Share mobile master prompt</string>
+    <string name="ai_firebase_notice">AI responses are currently placeholder samples. Enable Firebase AI Logic in AI Studio to connect live Gemini reasoning.</string>
+</resources>
