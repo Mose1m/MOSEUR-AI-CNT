@@ -114,9 +114,10 @@ data class MusiSettings(
     val privacyPaused: Boolean = false,
     val reducedMotion: Boolean = false,
     val audioTactility: Boolean = true,
-    val wakePhraseEnabled: Boolean = true,
+    val wakePhraseEnabled: Boolean = false,
     val advancedVisualRequested: Boolean = false,
     val assistantName: String = "Moseur",
+    val creatorName: String = "Moseur Rahaman Mondal",
     val customWakeWords: String = "hey moseur, he moseur, moseur, hey muchi, হে মোসৌর, মোসৌর, হে মোসিউর, হে মুচি, हे मोसौर, हे मोसियर",
     val customPersona: String = "Calm, sharp, loyal mobile assistant speaking naturally in English, Bengali, Hindi, and Hinglish.",
     val voiceProvider: String = "PHONE_TTS", // PHONE_TTS | ELEVENLABS | OPENAI_COMPAT
@@ -195,7 +196,7 @@ sealed interface ParsedCommand {
     data object MorningBriefing : ParsedCommand
     data object ToggleSharingan : ParsedCommand
     data object OpenMasterSpec : ParsedCommand
-    data object LocalIdentity : ParsedCommand
+    data class LocalIdentity(val kind: String = "about") : ParsedCommand
     data class AccessibilityAction(val action: String) : ParsedCommand
     data class TapOnScreen(val query: String) : ParsedCommand
     data class PlayYouTubeMusic(val query: String) : ParsedCommand

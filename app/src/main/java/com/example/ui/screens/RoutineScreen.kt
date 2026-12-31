@@ -117,6 +117,13 @@ fun RoutineScreen(
                         modifier = Modifier.fillMaxWidth().testTag("assistant_name_input")
                     )
                     OutlinedTextField(
+                        value = settings.creatorName,
+                        onValueChange = { v -> onUpdateSettings { it.copy(creatorName = v) } },
+                        label = { Text("Creator / Owner Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("creator_name_input")
+                    )
+                    OutlinedTextField(
                         value = settings.customWakeWords,
                         onValueChange = { v -> onUpdateSettings { it.copy(customWakeWords = v) } },
                         label = { Text("Wake Words (comma separated)") },

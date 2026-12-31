@@ -57,36 +57,52 @@ object CortexCommandRouter {
         if (text.isBlank()) return ParsedCommand.MorningBriefing
         val lower = text.lowercase(Locale.ROOT)
 
-        // Local Identity (never wastes AI calls on "who made you" / "তোমায় কে বানিয়েছে")
+        // Creator / Owner identity (EN / Bengali / Banglish / Hindi / Hinglish)
         if (lower.containsAny(
-                "who made you", "who created you", "who are you", "your name",
-                "তোমায় কে বানিয়েছে", "তোমাকে কে বানিয়েছে", "তুমি কে", "তোমার নাম কি",
-                "तुम्हें किसने बनाया", "तुम कौन हो", "तुम्हारा नाम क्या"
+                "who made you", "who created you", "who built you", "who invented you",
+                "who is your creator", "who is your owner", "who is your developer", "who is your boss",
+                "your creator", "your owner", "your developer", "your boss", "made you", "created you",
+                "tomke k banaya", "tomake ke banayeche", "tomake ke baniyeche", "ke baniyeche",
+                "ke banayeche", "k banaya che", "ke toiri koreche", "tomar malik ke", "tomar boss ke",
+                "তোমায় কে বানিয়েছে", "তোমাকে কে বানিয়েছে", "কে বানিয়েছে", "কে বানিয়েছে",
+                "কে তৈরি করেছে", "তোমার মালিক কে", "তোমার বস কে", "তোমার ডেভেলপার কে",
+                "तुम्हें किसने बनाया", "किसने बनाया", "तुम्हारा मालिक कौन"
             )
         ) {
-            return ParsedCommand.LocalIdentity
+            return ParsedCommand.LocalIdentity("creator")
         }
 
-        // Accessibility Device Control Actions (EN / BN / HI)
-        if (lower.containsAny("go home", "home screen", "হোম স্ক্রিন", "হোমে যাও", "होम स्क्रीन")) {
+        // Assistant self identity
+        if (lower.containsAny(
+                "who are you", "what is your name", "your name",
+                "tomar naam ki", "tomar nam ki", "tumi ke",
+                "তুমি কে", "তোমার নাম কি", "তোমার নাম কী",
+                "तुम कौन हो", "तुम्हारा नाम क्या"
+            )
+        ) {
+            return ParsedCommand.LocalIdentity("about")
+        }
+
+        // Accessibility Device Control Actions (EN / BN / HI — explicit phrases to avoid accidental triggers)
+        if (lower.containsAny("go home", "go to home", "press home", "হোম স্ক্রিনে যাও", "হোমে যাও", "होम स्क्रीन पर जाओ")) {
             return ParsedCommand.AccessibilityAction("home")
         }
         if (lower.containsAny("go back", "press back", "ব্যাক করো", "পিছনে যাও", "बैक करो")) {
             return ParsedCommand.AccessibilityAction("back")
         }
-        if (lower.containsAny("recent apps", "open recents", "রিসেন্ট", "रिसेंट")) {
+        if (lower.containsAny("recent apps", "open recents", "রিসেন্ট অ্যাপ", "रिसेंट ऐप")) {
             return ParsedCommand.AccessibilityAction("recents")
         }
-        if (lower.containsAny("open notification", "show notification", "নোটিফিকেশন", "नोटिफिकेशन")) {
+        if (lower.containsAny("open notification", "show notification", "নোটিফিকেশন খোলো", "नोटिफिकेशन खोलो")) {
             return ParsedCommand.AccessibilityAction("notifications")
         }
-        if (lower.containsAny("quick settings", "control center", "কুইক সেটিংস")) {
+        if (lower.containsAny("quick settings", "control center", "কুইক সেটিংস খোলো")) {
             return ParsedCommand.AccessibilityAction("quick_settings")
         }
-        if (lower.containsAny("take screenshot", "screenshot", "স্ক্রিনশট", "स्क्रीनशॉट")) {
+        if (lower.containsAny("take screenshot", "take a screenshot", "স্ক্রিনশট নাও", "স্ক্রিনশট তোলো", "स्क्रीनशॉट लो")) {
             return ParsedCommand.AccessibilityAction("screenshot")
         }
-        if (lower.containsAny("lock screen", "lock phone", "লক স্ক্রিন", "ফোন লক", "लॉक स्क्रीन")) {
+        if (lower.containsAny("lock my phone", "lock screen now", "lock the phone", "ফোন লক করো", "लॉक स्क्रीन करो")) {
             return ParsedCommand.AccessibilityAction("lock")
         }
         if (lower.containsAny("scroll down", "swipe down", "নিচে স্ক্রল", "স্ক্রল ডাউন", "नीचे स्क्रॉल")) {

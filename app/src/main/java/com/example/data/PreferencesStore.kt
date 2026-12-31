@@ -40,16 +40,17 @@ class PreferencesStore(context: Context) {
             reducedMotion = prefs.getBoolean("reduced_motion", false),
             audioTactility = prefs.getBoolean("audio_tactility", true),
             wakePhraseEnabled = run {
-                val migrated = prefs.getBoolean("wake_v2_migrated", false)
+                val migrated = prefs.getBoolean("wake_v3_stable_migrated", false)
                 if (!migrated) {
-                    prefs.edit().putBoolean("wake_v2_migrated", true).putBoolean("wake_phrase", true).apply()
-                    true
+                    prefs.edit().putBoolean("wake_v3_stable_migrated", true).putBoolean("wake_phrase", false).apply()
+                    false
                 } else {
-                    prefs.getBoolean("wake_phrase", true)
+                    prefs.getBoolean("wake_phrase", false)
                 }
             },
             advancedVisualRequested = prefs.getBoolean("advanced_visual", false),
             assistantName = prefs.getString("assistant_name", "Moseur") ?: "Moseur",
+            creatorName = prefs.getString("creator_name", "Moseur Rahaman Mondal") ?: "Moseur Rahaman Mondal",
             customWakeWords = prefs.getString("custom_wake_words", "hey moseur, he moseur, moseur, hey muchi, হে মোসৌর, মোসৌর, হে মোসিউর, হে মুচি, हे मोसौर, हे मोसियर")
                 ?: "hey moseur, he moseur, moseur, hey muchi, হে মোসৌর, মোসৌর, হে মোসিউর, হে মুচি, हे मोसौर, हे मोसियर",
             customPersona = prefs.getString("custom_persona", "Calm, sharp, loyal mobile assistant speaking naturally in English, Bengali, Hindi, and Hinglish.")
@@ -87,6 +88,7 @@ class PreferencesStore(context: Context) {
             .putBoolean("wake_phrase", next.wakePhraseEnabled)
             .putBoolean("advanced_visual", next.advancedVisualRequested)
             .putString("assistant_name", next.assistantName)
+            .putString("creator_name", next.creatorName)
             .putString("custom_wake_words", next.customWakeWords)
             .putString("custom_persona", next.customPersona)
             .putString("voice_provider", next.voiceProvider)

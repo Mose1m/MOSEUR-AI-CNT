@@ -1,5 +1,6 @@
 package com.example.core
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,6 +8,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioManager
 import android.media.ToneGenerator
@@ -22,6 +24,7 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.ai.FirebaseAiRepository
@@ -40,10 +43,9 @@ import java.util.Locale
 private const val TAG = "MoseurWakeService"
 
 /**
- * Android 14+ compliant Foreground Microphone Service that keeps Hey Moseur listening
- * hands-free whenever the app is in the background or closed.
- * Yields the mic automatically when MainActivity is in the foreground so there is never an
- * ERROR_RECOGNIZER_BUSY conflict between foreground and background listeners.
+ * Crash-safe Android 14+ Foreground Microphone Service.
+ * - Verifies RECORD_AUDIO permission before calling startForeground(MICROPHONE) so it never crashes.
+ * - Uses calm backoff delays (2.5s–6s) and yields the mic automatically when MainActivity is open.
  */
 class MoseurWakeService : Service(), TextToSpeech.OnInitListener {
 
@@ -55,23 +57,22 @@ class MoseurWakeService : Service(), TextToSpeech.OnInitListener {
     private var isSpeaking = false
     private var stopping = false
     private var followUpWindowUntilMs = 0L
+    private var consecutiveSilentCycles = 0
     private var consecutiveErrors = 0
     private var toneGenerator: ToneGenerator? = null
 
     private lateinit var prefsStore: PreferencesStore
     private lateinit var deviceController: DeviceController
-    private lateinit var aiRepository: FirebaseAiRepository
+    private val aiRepository by lazy { FirebaseAiRepository(applicationContext) }
 
     override fun onCreate() {
         super.onCreate()
         prefsStore = PreferencesStore(applicationContext)
         deviceController = DeviceController(applicationContext)
-        aiRepository = FirebaseAiRepository(applicationContext)
-        tts = TextToSpeech(applicationContext, this)
-        runCatching { toneGenerator = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 42) }
+        runCatching { tts = TextToSpeech(applicationContext, this) }
+        runCatching { toneGenerator = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 40) }
         createChannel()
 
-        // Watch foreground/background transitions so mic never collides
         serviceScope.launch {
             isAppInForeground.collect { inForeground ->
                 if (stopping) return@collect
@@ -79,8 +80,9 @@ class MoseurWakeService : Service(), TextToSpeech.OnInitListener {
                     destroyRecognizer()
                     updateNotification("Active in app • Ready for background handoff")
                 } else {
-                    updateNotification("Listening in background for \"${prefsStore.settings.value.assistantName}\"…")
-                    scheduleRestart(700L)
+                    consecutiveSilentCycles = 0
+                    updateNotification("Background listening ready for \"${prefsStore.settings.value.assistantName}\"")
+                    scheduleRestart(1800L)
                 }
             }
         }
@@ -92,48 +94,65 @@ class MoseurWakeService : Service(), TextToSpeech.OnInitListener {
             stopSelf()
             return START_NOT_STICKY
         }
+
+        // CRITICAL: Never call startForeground(MICROPHONE) without RECORD_AUDIO permission
+        val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (!hasMic) {
+            Log.w(TAG, "RECORD_AUDIO permission missing; stopping MoseurWakeService safely.")
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
         stopping = false
         val notification = buildNotification(
             if (isAppInForeground.value) "Active in app • Ready for background handoff"
-            else "Listening in background for \"${prefsStore.settings.value.assistantName}\"…"
+            else "Background listening for \"${prefsStore.settings.value.assistantName}\""
         )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        val started = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        }.onFailure { e ->
+            Log.e(TAG, "startForeground failed safely", e)
+        }.isSuccess
+
+        if (!started) {
+            stopSelf()
+            return START_NOT_STICKY
         }
+
         _isRunning.value = true
         if (!isAppInForeground.value) {
-            mainHandler.post { startRecognizerLoop() }
+            mainHandler.post { scheduleRestart(1000L) }
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onInit(status: Int) {
         ttsReady = status == TextToSpeech.SUCCESS
         if (ttsReady) {
-            val cfg = prefsStore.settings.value
-            tts?.language = Locale.forLanguageTag(cfg.voiceLocale.languageTag)
-            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) {
-                    isSpeaking = true
-                }
-
-                override fun onDone(utteranceId: String?) {
-                    isSpeaking = false
-                    mainHandler.post { scheduleRestart(500L) }
-                }
-
-                @Deprecated("Deprecated in Java")
-                override fun onError(utteranceId: String?) {
-                    isSpeaking = false
-                    mainHandler.post { scheduleRestart(700L) }
-                }
-            })
+            runCatching {
+                val cfg = prefsStore.settings.value
+                tts?.language = Locale.forLanguageTag(cfg.voiceLocale.languageTag)
+                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) { isSpeaking = true }
+                    override fun onDone(utteranceId: String?) {
+                        isSpeaking = false
+                        mainHandler.post { scheduleRestart(2200L) }
+                    }
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {
+                        isSpeaking = false
+                        mainHandler.post { scheduleRestart(3000L) }
+                    }
+                })
+            }
         }
     }
 
@@ -147,10 +166,10 @@ class MoseurWakeService : Service(), TextToSpeech.OnInitListener {
         if (stopping || isAppInForeground.value || isSpeaking) return
         val cfg = prefsStore.settings.value
         if (cfg.privacyPaused) {
-            scheduleRestart(2500L)
+            scheduleRestart(5000L)
             return
         }
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) return
+        if (!runCatching { SpeechRecognizer.isRecognitionAvailable(this) }.getOrDefault(false)) return
 
         if (speechRecognizer == null) {
             speechRecognizer = runCatching {
@@ -159,21 +178,21 @@ class MoseurWakeService : Service(), TextToSpeech.OnInitListener {
                 }
             }.getOrNull()
         }
+        if (speechRecognizer == null) return
+
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, cfg.voiceLocale.languageTag)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1400L)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
         }
         runCatching {
-            speechRecognizer?.cancel()
             speechRecognizer?.startListening(intent)
         }.onFailure { e ->
             Log.w(TAG, "Background recognizer start failed", e)
             destroyRecognizer()
-            scheduleRestart(1300L)
+            scheduleRestart(4000L)
         }
     }
 
@@ -200,23 +219,21 @@ class MoseurWakeService : Service(), TextToSpeech.OnInitListener {
         val wakeMatch = candidates.firstOrNull { CortexCommandRouter.hasWakePhrase(it, wakes) }
         val text = wakeMatch ?: candidates.firstOrNull().orEmpty()
         if (text.isBlank()) {
-            scheduleRestart(400L)
+            scheduleRestart(2500L)
             return
         }
 
         if (wakeMatch == null && !inFollowUp) {
-            scheduleRestart(350L)
+            scheduleRestart(2500L)
             return
         }
 
-        // Play soft chime when wake word detected
         if (cfg.audioTactility && !cfg.isSpeechSuppressed) {
             runCatching { toneGenerator?.startTone(ToneGenerator.TONE_PROP_BEEP, 80) }
         }
 
         val cleaned = CortexCommandRouter.stripWakePhrase(text, wakes)
         if (cleaned.isBlank()) {
-            // Wake word spoken alone -> open 10s follow-up window like Google Assistant
             followUpWindowUntilMs = System.currentTimeMillis() + 10_000L
             val reply = if (cfg.voiceLocale.languageTag.startsWith("bn")) "হ্যাঁ, বলুন!" else "Yes, I am listening."
             updateNotification("Listening for your command…")
@@ -224,8 +241,8 @@ class MoseurWakeService : Service(), TextToSpeech.OnInitListener {
             return
         }
 
-        // Close wake requirement for next 9 seconds so follow-up commands work smoothly
-        followUpWindowUntilMs = System.currentTimeMillis() + 9_000L
+        followUpWindowUntilMs = System.currentTimeMillis() + 10_000L
+        val creator = cfg.creatorName.ifBlank { "Moseur Rahaman Mondal" }
 
         val parsed = CortexCommandRouter.parse(cleaned, wakes)
         when (parsed) {
@@ -236,6 +253,7 @@ class MoseurWakeService : Service(), TextToSpeech.OnInitListener {
                         prompt = parsed.prompt,
                         locale = cfg.voiceLocale,
                         assistantName = cfg.assistantName,
+                        creatorName = creator,
                         customPersona = cfg.customPersona
                     )
                     updateNotification("Last: ${reply.text.take(64)}")
@@ -255,7 +273,11 @@ class MoseurWakeService : Service(), TextToSpeech.OnInitListener {
                 speakReply(reply)
             }
             is ParsedCommand.LocalIdentity -> {
-                val reply = "আমি ${cfg.assistantName}, আপনার পার্সোনাল Android ভয়েস অ্যাসিস্ট্যান্ট।"
+                val reply = if (parsed.kind == "creator") {
+                    "আমাকে $creator বানিয়েছেন।"
+                } else {
+                    "আমি ${cfg.assistantName}, আমাকে $creator বানিয়েছেন।"
+                }
                 updateNotification("Last: $reply")
                 speakReply(reply)
             }
@@ -270,7 +292,7 @@ class MoseurWakeService : Service(), TextToSpeech.OnInitListener {
     private fun speakReply(text: String) {
         val cfg = prefsStore.settings.value
         if (cfg.isSpeechSuppressed || !ttsReady) {
-            scheduleRestart(600L)
+            scheduleRestart(2500L)
             return
         }
         destroyRecognizer()
@@ -284,14 +306,12 @@ class MoseurWakeService : Service(), TextToSpeech.OnInitListener {
         }.getOrDefault(TextToSpeech.ERROR)
         if (res == TextToSpeech.ERROR) {
             isSpeaking = false
-            scheduleRestart(600L)
+            scheduleRestart(2500L)
         }
     }
 
     private val listener = object : RecognitionListener {
-        override fun onReadyForSpeech(params: Bundle?) {
-            consecutiveErrors = 0
-        }
+        override fun onReadyForSpeech(params: Bundle?) { consecutiveErrors = 0 }
         override fun onBeginningOfSpeech() {}
         override fun onRmsChanged(rmsdB: Float) {}
         override fun onBufferReceived(buffer: ByteArray?) {}
@@ -301,32 +321,32 @@ class MoseurWakeService : Service(), TextToSpeech.OnInitListener {
                 stopSelf()
                 return
             }
-            consecutiveErrors++
-            val needsRecreate = error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+            val isSilent = error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+            if (isSilent) consecutiveSilentCycles++ else consecutiveErrors++
+            if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
                 error == SpeechRecognizer.ERROR_CLIENT ||
-                error == SpeechRecognizer.ERROR_SERVER ||
-                consecutiveErrors >= 4
-            if (needsRecreate) {
+                error == SpeechRecognizer.ERROR_SERVER
+            ) {
                 destroyRecognizer()
-                consecutiveErrors = 0
             }
-            val delay = when (error) {
-                SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 400L
-                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 1300L
-                else -> 1000L
+            if (consecutiveErrors >= 5) {
+                updateNotification("Paused after mic errors. Tap app to resume.")
+                stopSelf()
+                return
+            }
+            val delay = when {
+                isSilent -> (3000L + consecutiveSilentCycles * 1000L).coerceAtMost(8000L)
+                else -> 4000L
             }
             scheduleRestart(delay)
         }
         override fun onResults(results: Bundle?) {
+            consecutiveSilentCycles = 0
+            consecutiveErrors = 0
             val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
-            if (matches.isNotEmpty()) handleSpokenPhrase(matches) else scheduleRestart(400L)
+            if (matches.isNotEmpty()) handleSpokenPhrase(matches) else scheduleRestart(2500L)
         }
-        override fun onPartialResults(partialResults: Bundle?) {
-            val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-            if (partial.isNotBlank() && CortexCommandRouter.hasWakePhrase(partial, customWakeWords())) {
-                updateNotification("Wake heard: \"${partial.take(36)}\"…")
-            }
-        }
+        override fun onPartialResults(partialResults: Bundle?) {}
         override fun onEvent(eventType: Int, params: Bundle?) {}
     }
 
@@ -345,8 +365,10 @@ class MoseurWakeService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun updateNotification(content: String) {
-        val nm = getSystemService(NotificationManager::class.java)
-        nm?.notify(NOTIFICATION_ID, buildNotification(content))
+        runCatching {
+            val nm = getSystemService(NotificationManager::class.java)
+            nm?.notify(NOTIFICATION_ID, buildNotification(content))
+        }
     }
 
     private fun buildNotification(content: String): Notification {
@@ -397,17 +419,25 @@ class MoseurWakeService : Service(), TextToSpeech.OnInitListener {
 
         val isAppInForeground = MutableStateFlow(true)
 
-        fun start(context: Context) {
-            val intent = Intent(context, MoseurWakeService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
-            }
+        fun start(context: Context): Boolean {
+            val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            if (!hasMic) return false
+            return runCatching {
+                val intent = Intent(context, MoseurWakeService::class.java)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            }.onFailure { e ->
+                Log.e(TAG, "Unable to start MoseurWakeService", e)
+            }.isSuccess
         }
 
         fun stop(context: Context) {
-            context.stopService(Intent(context, MoseurWakeService::class.java))
+            runCatching {
+                context.stopService(Intent(context, MoseurWakeService::class.java))
+            }
         }
     }
 }

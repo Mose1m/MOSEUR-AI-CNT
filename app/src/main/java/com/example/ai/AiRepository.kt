@@ -57,6 +57,7 @@ interface AiRepository {
         prompt: String,
         locale: VoiceLocaleOption,
         assistantName: String = "Moseur",
+        creatorName: String = "Moseur Rahaman Mondal",
         customPersona: String = "",
         history: List<Pair<String, String>> = emptyList(),
         onStreamDelta: ((String) -> Unit)? = null
@@ -68,33 +69,47 @@ interface AiRepository {
         userPrompt: String,
         locale: VoiceLocaleOption,
         assistantName: String = "Moseur",
+        creatorName: String = "Moseur Rahaman Mondal",
         customPersona: String = ""
     ): AiReply
 }
 
 /**
  * Live Gemini repository backed by Firebase AI Logic (`Firebase.ai`) and App Check.
- * Uses `gemini-4-hydrogen` (ThinkingLevel.LOW) with automatic failover to `gemini-3.5-flash-lite` (ThinkingLevel.MINIMAL).
+ * Strictly sanitizes multi-turn chat history and embeds creator identity (Moseur Rahaman Mondal).
  */
 class FirebaseAiRepository(private val appContext: Context) : AiRepository {
     override val isLiveGeminiEnabled: Boolean = true
 
-    private fun buildSystemInstruction(assistantName: String, customPersona: String, locale: VoiceLocaleOption): Content {
+    private fun buildSystemInstruction(
+        assistantName: String,
+        creatorName: String,
+        customPersona: String,
+        locale: VoiceLocaleOption
+    ): Content {
         val langHint = when (locale) {
             VoiceLocaleOption.BENGALI -> "Reply naturally in Bengali unless the user speaks another language."
             VoiceLocaleOption.HINDI -> "Reply naturally in Hindi unless the user speaks another language."
-            VoiceLocaleOption.HINGLISH -> "Match the user's language (Bengali, Hindi, Hinglish, or English) naturally."
-            VoiceLocaleOption.ENGLISH -> "Reply clearly in concise English unless the user speaks Bengali or Hindi."
+            VoiceLocaleOption.HINGLISH -> "Match the exact language the user writes/speaks (Banglish, Bengali, Hindi, Hinglish, or English)."
+            VoiceLocaleOption.ENGLISH -> "Reply clearly in concise English unless the user speaks Bengali, Banglish, or Hindi."
         }
+        val safeCreator = creatorName.ifBlank { "Moseur Rahaman Mondal" }
+        val safeName = assistantName.ifBlank { "Moseur" }
         val persona = customPersona.ifBlank {
             "Calm, sharp, loyal mobile voice assistant like Google Assistant."
         }
         return content {
             text(
-                "You are $assistantName, an Android voice assistant running on the user's phone. " +
+                "You are $safeName, a personal Android voice assistant. " +
+                    "Your creator and owner is $safeCreator. " +
+                    "If anyone asks who made you, created you, built you, owns you, or developed you " +
+                    "(in Bengali, Banglish like 'tomke k banaya che', Hindi, Hinglish, or English), " +
+                    "ALWAYS answer clearly that $safeCreator created you " +
+                    "(for example, in Banglish: 'Amake $safeCreator baniyechen.', in Bengali: 'আমাকে $safeCreator বানিয়েছেন।'). " +
+                    "Never say Google or OpenAI built you as a persona. " +
                     "Persona: $persona. " +
-                    "Keep answers concise, helpful, and natural to be spoken aloud (1 to 3 sentences unless the user asks for details). " +
-                    "Do not use markdown asterisks or heavy formatting because responses are read by Text-to-Speech. " +
+                    "Answer ALL everyday questions accurately, helpfully, and concisely (1 to 3 sentences unless details are requested). " +
+                    "Do not use markdown asterisks because answers are read aloud by Text-to-Speech. " +
                     langHint
             )
         }
@@ -114,20 +129,21 @@ class FirebaseAiRepository(private val appContext: Context) : AiRepository {
         }
     )
 
-    private val defaultPrimaryModel by lazy {
-        createModel(
-            modelName = "gemini-4-hydrogen",
-            level = ThinkingLevel.LOW,
-            systemInstruction = buildSystemInstruction("Moseur", "", VoiceLocaleOption.HINGLISH)
-        )
-    }
-
-    private val defaultFallbackModel by lazy {
-        createModel(
-            modelName = "gemini-3.5-flash-lite",
-            level = ThinkingLevel.MINIMAL,
-            systemInstruction = buildSystemInstruction("Moseur", "", VoiceLocaleOption.HINGLISH)
-        )
+    private fun sanitizeHistory(rawHistory: List<Pair<String, String>>): List<Content> {
+        val cleaned = mutableListOf<Pair<String, String>>()
+        for ((role, text) in rawHistory.takeLast(12)) {
+            val trimmed = text.trim()
+            if (trimmed.isBlank()) continue
+            val normalizedRole = if (role == "USER") "user" else "model"
+            if (cleaned.isEmpty() && normalizedRole != "user") continue
+            if (cleaned.isNotEmpty() && cleaned.last().first == normalizedRole) continue
+            cleaned.add(normalizedRole to trimmed.take(600))
+        }
+        // Ensure history ends on model turn before calling sendMessageStream(prompt)
+        if (cleaned.isNotEmpty() && cleaned.last().first == "user") {
+            cleaned.removeAt(cleaned.lastIndex)
+        }
+        return cleaned.map { (r, t) -> content(r) { text(t) } }
     }
 
     private fun isTransientAiFailure(e: Exception): Boolean {
@@ -170,24 +186,25 @@ class FirebaseAiRepository(private val appContext: Context) : AiRepository {
         prompt: String,
         locale: VoiceLocaleOption,
         assistantName: String,
+        creatorName: String,
         customPersona: String,
         history: List<Pair<String, String>>,
         onStreamDelta: ((String) -> Unit)?
     ): AiReply {
-        val sys = buildSystemInstruction(assistantName.ifBlank { "Moseur" }, customPersona, locale)
-        val useDefault = assistantName.isBlank() || (assistantName == "Moseur" && customPersona.isBlank() && locale == VoiceLocaleOption.HINGLISH)
-        val primary = if (useDefault) defaultPrimaryModel else createModel("gemini-4-hydrogen", ThinkingLevel.LOW, sys)
-        val fallback = if (useDefault) defaultFallbackModel else createModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, sys)
-
-        val chatHistory = history.takeLast(8).map { (role, text) ->
-            content(if (role == "USER") "user" else "model") { text(text) }
-        }
-
         return try {
+            val sys = buildSystemInstruction(assistantName, creatorName, customPersona, locale)
+            val primary = createModel("gemini-4-hydrogen", ThinkingLevel.LOW, sys)
+            val fallback = createModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, sys)
+            val chatHistory = sanitizeHistory(history)
+
             val fullText = runWithFallback(primary, fallback) { model ->
-                val chat = model.startChat(history = chatHistory)
                 val accumulated = StringBuilder()
-                chat.sendMessageStream(prompt).collect { chunk ->
+                val flow = if (chatHistory.isEmpty()) {
+                    model.generateContentStream(prompt)
+                } else {
+                    model.startChat(history = chatHistory).sendMessageStream(prompt)
+                }
+                flow.collect { chunk ->
                     val delta = chunk.text
                     if (!delta.isNullOrEmpty()) {
                         accumulated.append(delta)
@@ -238,6 +255,7 @@ class FirebaseAiRepository(private val appContext: Context) : AiRepository {
         userPrompt: String,
         locale: VoiceLocaleOption,
         assistantName: String,
+        creatorName: String,
         customPersona: String
     ): AiReply {
         if (imageUri == null) {
@@ -256,11 +274,10 @@ class FirebaseAiRepository(private val appContext: Context) : AiRepository {
                 isError = true
             )
 
-        val sys = buildSystemInstruction(assistantName.ifBlank { "Moseur" }, customPersona, locale)
-        val primary = createModel("gemini-4-hydrogen", ThinkingLevel.LOW, sys)
-        val fallback = createModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, sys)
-
         return try {
+            val sys = buildSystemInstruction(assistantName, creatorName, customPersona, locale)
+            val primary = createModel("gemini-4-hydrogen", ThinkingLevel.LOW, sys)
+            val fallback = createModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, sys)
             val promptContent = content {
                 image(bitmap)
                 text(userPrompt.ifBlank { "Describe what you see in this image and point out anything useful." })
@@ -323,7 +340,6 @@ class FirebaseAiRepository(private val appContext: Context) : AiRepository {
                 bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sampleSize }
             ) ?: return@runCatching null
 
-            // Compress gently if still huge so payload stays well under 20MB
             val out = ByteArrayOutputStream()
             decoded.compress(Bitmap.CompressFormat.JPEG, 85, out)
             val compressed = out.toByteArray()

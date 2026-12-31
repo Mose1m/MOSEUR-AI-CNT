@@ -232,9 +232,6 @@ class MusiViewModel(application: Application) : AndroidViewModel(application) {
         MoseurWakeService.isAppInForeground.value = inForeground
         if (inForeground) {
             voiceEngine.resumeFromBackground()
-            if (hasMicPermission && settings.value.wakePhraseEnabled && !settings.value.privacyPaused) {
-                voiceEngine.restartWakeLoopIfNeeded(600L)
-            }
         } else {
             voiceEngine.pauseForBackground()
         }
@@ -252,31 +249,32 @@ class MusiViewModel(application: Application) : AndroidViewModel(application) {
         val hasWake = CortexCommandRouter.hasWakePhrase(transcript, wakes)
 
         if (cfg.wakePhraseEnabled && !hasWake && !inFollowUp) {
-            // In wake-word loop, ignore casual speech that does not address the assistant
             _partialTranscript.value = "Heard: \"${transcript.take(36)}\" (say \"${cfg.assistantName}…\")"
-            voiceEngine.restartWakeLoopIfNeeded(350L)
+            voiceEngine.restartWakeLoopIfNeeded(2500L)
             return
         }
 
         val cleaned = CortexCommandRouter.stripWakePhrase(transcript, wakes)
         if (cleaned.isBlank()) {
-            // Wake word alone (e.g. "মোসৌর" / "Hey Moseur") -> open follow-up window immediately
             followUpWindowUntilMs = System.currentTimeMillis() + 10_000L
             val reply = if (cfg.voiceLocale.languageTag.startsWith("bn")) "হ্যাঁ, বলুন!" else "Yes, I'm listening."
             _partialTranscript.value = reply
             voiceEngine.playTone("wake", cfg.audioTactility)
-            speakWithPreferredVoice(reply)
+            speakWithPreferredVoice(reply, listenOnceAfter = true)
             return
         }
 
-        // Keep follow-up window open for 10s so user can talk naturally without repeating wake word
         followUpWindowUntilMs = System.currentTimeMillis() + 10_000L
-        submitCommand(transcript)
+        submitCommand(transcript, fromVoice = true)
     }
 
     fun startBackgroundWakeService() {
-        MoseurWakeService.start(appContext)
-        _toastMessage.value = "Background wake listening started. Persistent notification active."
+        val started = MoseurWakeService.start(appContext)
+        _toastMessage.value = if (started) {
+            "Background wake listening started. Persistent notification active."
+        } else {
+            "Grant Microphone permission first before starting Background Wake."
+        }
     }
 
     fun stopBackgroundWakeService() {
@@ -301,10 +299,10 @@ class MusiViewModel(application: Application) : AndroidViewModel(application) {
         speakWithPreferredVoice(sample, showErrors = true)
     }
 
-    private fun speakWithPreferredVoice(text: String, showErrors: Boolean = false) {
+    private fun speakWithPreferredVoice(text: String, showErrors: Boolean = false, listenOnceAfter: Boolean = false) {
         val cfg = settings.value
         if (cfg.isSpeechSuppressed) {
-            voiceEngine.restartWakeLoopIfNeeded(500L)
+            if (listenOnceAfter) voiceEngine.armOneFollowUpTurn()
             return
         }
         if (cfg.voiceProvider != "PHONE_TTS" && cfg.customVoiceApiKey.isNotBlank() && cfg.customVoiceId.isNotBlank()) {
@@ -317,15 +315,13 @@ class MusiViewModel(application: Application) : AndroidViewModel(application) {
                     apiKey = cfg.customVoiceApiKey,
                     voiceId = cfg.customVoiceId
                 )
-                res.onSuccess {
-                    voiceEngine.restartWakeLoopIfNeeded(600L)
-                }.onFailure { err ->
+                res.onFailure { err ->
                     if (showErrors) _toastMessage.value = "Custom voice error: ${err.localizedMessage}. Falling back to phone voice."
-                    voiceEngine.speak(text)
+                    voiceEngine.speak(text, listenOnceAfter = listenOnceAfter)
                 }
             }
         } else {
-            voiceEngine.speak(text)
+            voiceEngine.speak(text, listenOnceAfter = listenOnceAfter)
         }
     }
 
@@ -351,7 +347,7 @@ class MusiViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun submitCommand(rawInput: String) {
+    fun submitCommand(rawInput: String, fromVoice: Boolean = false) {
         val trimmed = rawInput.trim()
         if (trimmed.isBlank()) return
         if (settings.value.privacyPaused) {
@@ -513,16 +509,37 @@ class MusiViewModel(application: Application) : AndroidViewModel(application) {
             }
             is ParsedCommand.LocalIdentity -> {
                 val name = settings.value.assistantName.ifBlank { "Moseur" }
-                val reply = "আমি $name—আপনার পার্সোনাল Android ভয়েস অ্যাসিস্ট্যান্ট। এখন আমি অফলাইনেই টর্চ, অ্যালার্ম, YouTube মিউজিক, কল/মেসেজ ড্রাফট, এবং Accessibility চালু থাকলে Home/Back/Screenshot/Scroll/Tap কন্ট্রোল করতে পারি।"
-                recordVerified("IDENTITY", name, reply, "Local persona reply", triggerText)
+                val creator = settings.value.creatorName.ifBlank { "Moseur Rahaman Mondal" }
+                val lower = triggerText.lowercase()
+                val isBanglish = lower.containsAny("tomke", "tomake", "banaya", "baniye", "tomar", "tumi", "malik")
+                val isBengaliScript = triggerText.any { it in '\u0980'..'\u09FF' }
+                val reply = when {
+                    command.kind == "creator" && isBengaliScript ->
+                        "আমাকে $creator বানিয়েছেন।"
+                    command.kind == "creator" && isBanglish ->
+                        "Amake $creator baniyechen."
+                    command.kind == "creator" ->
+                        "I was created by $creator."
+                    isBengaliScript ->
+                        "আমি $name—আপনার পার্সোনাল Android ভয়েস অ্যাসিস্ট্যান্ট। আমাকে $creator বানিয়েছেন।"
+                    isBanglish ->
+                        "Ami $name—apnar personal Android voice assistant. Amake $creator baniyechen."
+                    else ->
+                        "I am $name, your personal Android voice assistant, created by $creator."
+                }
+                recordVerified("IDENTITY", creator, reply, "Local creator identity reply", triggerText)
             }
             is ParsedCommand.DeepAiQuery -> {
                 _coreState.value = if (settings.value.opticalStyle == OpticalStyle.SHARINGAN) OpticalCoreState.ADVANCED else OpticalCoreState.THINKING
-                val historyPairs = messages.value.takeLast(8).map { it.sender to it.text }
+                val historyPairs = messages.value
+                    .filter { !it.isPlaceholderAi && it.taskState != TaskExecutionState.FAILED.name && it.text.isNotBlank() }
+                    .takeLast(8)
+                    .map { it.sender to it.text }
                 val reply = aiRepository.respond(
                     prompt = command.prompt,
                     locale = settings.value.voiceLocale,
                     assistantName = settings.value.assistantName,
+                    creatorName = settings.value.creatorName,
                     customPersona = settings.value.customPersona,
                     history = historyPairs,
                     onStreamDelta = { partial -> _partialTranscript.value = partial.takeLast(120) }
@@ -543,7 +560,7 @@ class MusiViewModel(application: Application) : AndroidViewModel(application) {
                     permissionNote = "Firebase App Check",
                     evidence = if (reply.isError) reply.text.take(80) else "Live Gemini reply"
                 )
-                if (!reply.isError) speakWithPreferredVoice(reply.text) else voiceEngine.restartWakeLoopIfNeeded(700L)
+                if (!reply.isError) speakWithPreferredVoice(reply.text)
                 delay(700L)
                 _coreState.value = restingCoreState()
             }
@@ -614,6 +631,7 @@ class MusiViewModel(application: Application) : AndroidViewModel(application) {
                 userPrompt = "Inspect this creator/mobile screenshot and give concise useful feedback.",
                 locale = settings.value.voiceLocale,
                 assistantName = settings.value.assistantName,
+                creatorName = settings.value.creatorName,
                 customPersona = settings.value.customPersona
             )
             repository.addMessage(
@@ -631,11 +649,13 @@ class MusiViewModel(application: Application) : AndroidViewModel(application) {
                 permissionNote = "Zero-Permission Photo Picker",
                 evidence = if (reply.isError) reply.text.take(80) else "Live Gemini Vision analysis"
             )
-            if (!reply.isError) speakWithPreferredVoice(reply.text) else voiceEngine.restartWakeLoopIfNeeded(700L)
+            if (!reply.isError) speakWithPreferredVoice(reply.text)
             delay(500L)
             _coreState.value = restingCoreState()
         }
     }
+
+    private fun String.containsAny(vararg tokens: String): Boolean = tokens.any { this.contains(it) }
 
     private fun resolveFileName(uri: Uri): String? {
         return runCatching {

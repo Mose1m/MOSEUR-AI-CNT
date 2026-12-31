@@ -154,11 +154,9 @@ private fun HeyMusiApp(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(launchedViaAssist, hasMicPermission, settings.wakePhraseEnabled) {
+    LaunchedEffect(launchedViaAssist) {
         if (launchedViaAssist && hasMicPermission) {
             viewModel.startSingleVoiceListen()
-        } else if (hasMicPermission && settings.wakePhraseEnabled && !settings.privacyPaused) {
-            viewModel.onForegroundStateChanged(true, hasMicPermission = true)
         }
     }
 
