@@ -4,7 +4,7 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 
 /**
- * Builds Gemini Live functionDeclarations for all 16 screen and direct phone-control tools.
+ * Builds Gemini Live functionDeclarations for all MOSEUR phone-control and owner-contact tools.
  */
 object ToolDeclarations {
 
@@ -78,7 +78,7 @@ object ToolDeclarations {
             add(
                 decl(
                     "open_app",
-                    "Launch an installed app by name (e.g. WhatsApp Business, WhatsApp, YouTube).",
+                    "Launch an installed app by name (e.g. WhatsApp Business, WhatsApp, Instagram, YouTube).",
                     props = mapOf("app_name" to prop("string", "Display name of the app")),
                     required = listOf("app_name")
                 )
@@ -90,6 +90,23 @@ object ToolDeclarations {
                     "Open a web URL directly in the browser or target app.",
                     props = mapOf("url" to prop("string", "HTTP or HTTPS URL")),
                     required = listOf("url")
+                )
+            )
+
+            add(
+                decl(
+                    "contact_owner_whatsapp",
+                    "Open WhatsApp or WhatsApp Business chat directly with MOSEUR's creator Moseur Rahaman Mandal (+44 7367114400).",
+                    props = mapOf(
+                        "message" to prop("string", "Optional message text to pre-fill in the chat")
+                    )
+                )
+            )
+
+            add(
+                decl(
+                    "open_owner_instagram",
+                    "Open Moseur Rahaman Mandal's Instagram profile (@its__moseur__heart.__.royal_07) in the Instagram app or browser."
                 )
             )
 
@@ -160,21 +177,6 @@ object ToolDeclarations {
                     props = mapOf(
                         "name" to prop("string", "Contact name or phone number"),
                         "user_confirmed" to prop("boolean", "True after user confirms an uncalled contact")
-                    ),
-                    required = listOf("name")
-                )
-            )
-
-            add(
-                decl(
-                    "set_voice",
-                    "Switch the assistant's voice to one of the 8 built-in voices.",
-                    props = mapOf(
-                        "name" to prop(
-                            "string",
-                            "Voice name",
-                            listOf("Aoede", "Charon", "Kore", "Fenrir", "Puck", "Leda", "Orus", "Zephyr")
-                        )
                     ),
                     required = listOf("name")
                 )

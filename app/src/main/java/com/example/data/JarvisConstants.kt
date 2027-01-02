@@ -1,33 +1,28 @@
 package com.example.data
 
 /**
- * Core app-wide constants for Hey Moseur wake phrases, Gemini Live endpoint, voices, and languages.
+ * Core app-wide constants exclusively branded for MOSEUR.
  */
 object JarvisConstants {
-    const val DEFAULT_ASSISTANT_NAME = "Moseur"
-    const val CREATOR_NAME = "Moseur Rahaman Mondal"
-    const val DEFAULT_USER_NAME = "Moseur"
+    const val ASSISTANT_NAME = "MOSEUR"
+    const val CREATOR_NAME = "Moseur Rahaman Mandal"
+
+    // Owner contact endpoints
+    const val OWNER_WHATSAPP_NUMBER = "447367114400"
+    const val OWNER_WHATSAPP_DISPLAY = "+44 7367114400"
+    const val OWNER_INSTAGRAM_USERNAME = "its__moseur__heart.__.royal_07"
+    const val OWNER_INSTAGRAM_URL = "https://www.instagram.com/its__moseur__heart.__.royal_07/"
+
+    const val DEFAULT_USER_NAME = "Boss"
+    const val DEFAULT_USER_TITLE = "boss"
+    const val DEFAULT_USER_PROGRAM =
+        "Greet the user warmly using their name and title, then ask how you can help."
 
     /**
-     * Phrases guaranteed to exist in the Vosk small-en-us dictionary.
+     * Single deep dark male voice locked for MOSEUR.
      */
-    val WAKE_PHRASES: List<String> = listOf(
-        "hey jarvis",
-        "ok jarvis",
-        "jarvis",
-        "hey buddy",
-        "ok buddy",
-        "hey boss",
-        "ok boss",
-        "hello boss"
-    )
-
-    val WAKE_PRESETS: List<Pair<String, List<String>>> = listOf(
-        "all" to WAKE_PHRASES,
-        "hey jarvis" to listOf("hey jarvis", "ok jarvis", "jarvis"),
-        "hey buddy" to listOf("hey buddy", "ok buddy"),
-        "hey boss" to listOf("hey boss", "ok boss", "hello boss")
-    )
+    const val DEFAULT_VOICE = "Charon"
+    const val VOICE_LABEL = "charon · deep male"
 
     const val VOSK_MODEL_ZIP_URL =
         "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip"
@@ -35,19 +30,6 @@ object JarvisConstants {
     const val GEMINI_MODEL = "models/gemini-3.1-flash-live-preview"
     const val GEMINI_WS_ENDPOINT =
         "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
-
-    const val DEFAULT_VOICE = "Kore"
-    val FEMALE_VOICES: Set<String> = setOf("Kore", "Aoede", "Leda", "Zephyr")
-    val ALL_VOICES: List<String> = listOf(
-        "Aoede",
-        "Charon",
-        "Kore",
-        "Fenrir",
-        "Puck",
-        "Leda",
-        "Orus",
-        "Zephyr"
-    )
 
     val ALL_LANGUAGES: List<String> = listOf(
         "auto",

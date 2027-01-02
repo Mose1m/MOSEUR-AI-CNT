@@ -3,6 +3,7 @@ package com.example.live
 import android.content.Context
 import com.example.audio.AudioSessionRouter
 import com.example.audio.PcmPlayer
+import com.example.data.JarvisConstants
 import com.example.data.JarvisPreferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -12,7 +13,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Previews a chosen voice by opening a short Gemini Live session and streaming a single sample line.
+ * Plays a short live sample of MOSEUR's single deep dark male voice (Charon).
  */
 class VoicePreviewPlayer(
     private val context: Context,
@@ -26,21 +27,19 @@ class VoicePreviewPlayer(
     private var timeoutJob: Job? = null
 
     fun playPreview(
-        voiceName: String,
-        onState: (playingVoice: String?) -> Unit,
+        onState: (playing: Boolean) -> Unit,
         onError: (String) -> Unit
     ) {
         stop()
-        prefs.setVoice(voiceName)
 
         val apiKey = prefs.getApiKey()
         if (apiKey.isNullOrBlank()) {
             onError("add your api key in settings")
-            onState(null)
+            onState(false)
             return
         }
 
-        onState(voiceName)
+        onState(true)
         val router = AudioSessionRouter(context).also { it.acquire() }
         val player = PcmPlayer(onLevel = {}, onPlaybackStateChanged = {}).also { it.start() }
         val client = GeminiLiveClient()
@@ -52,18 +51,22 @@ class VoicePreviewPlayer(
         timeoutJob = scope.launch {
             delay(12_000L)
             stop()
-            onState(null)
+            onState(false)
         }
 
-        val assistantName = prefs.getAssistantName()
+        val user = prefs.getUserName().ifBlank { "boss" }
+        val title = prefs.getUserTitle().ifBlank { "" }
         client.connect(
             apiKey = apiKey,
-            voiceName = voiceName,
-            systemInstruction = "You are $assistantName. Speak concisely and naturally.",
+            voiceName = JarvisConstants.DEFAULT_VOICE,
+            systemInstruction = "You are ${JarvisConstants.ASSISTANT_NAME}. Speak with a calm, dark, deep male voice.",
             includeTools = false,
             listener = object : GeminiLiveClient.Listener {
                 override fun onSetupComplete() {
-                    client.sendClientUserText("Say only: Hi, this is $assistantName with my new voice.")
+                    val greet = if (title.isNotBlank()) "$user $title" else user
+                    client.sendClientUserText(
+                        "Say only: Hello $greet, I am MOSEUR. How may I assist you?"
+                    )
                 }
 
                 override fun onAudioChunk(pcmBytes: ByteArray) {
@@ -78,7 +81,7 @@ class VoicePreviewPlayer(
                     scope.launch {
                         player.awaitDrain(6_000L)
                         stop()
-                        onState(null)
+                        onState(false)
                     }
                 }
 
@@ -88,13 +91,13 @@ class VoicePreviewPlayer(
 
                 override fun onClosed(code: Int, reason: String) {
                     stop()
-                    onState(null)
+                    onState(false)
                 }
 
                 override fun onFailure(errorSummary: String, isTransient: Boolean) {
                     stop()
                     onError(errorSummary)
-                    onState(null)
+                    onState(false)
                 }
             }
         )

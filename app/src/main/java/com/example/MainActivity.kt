@@ -50,11 +50,11 @@ import com.example.ai.configureAppCheck
 import com.example.data.JarvisConstants
 import com.example.service.JarvisController
 import com.example.ui.home.HomeScreen
+import com.example.ui.home.PowerOnScreen
 import com.example.ui.settings.AccessibilityExplainerView
 import com.example.ui.settings.ApiKeyEntryView
 import com.example.ui.settings.IdentityEditorView
 import com.example.ui.settings.SettingsScreen
-import com.example.ui.settings.VoicePickerScreen
 import com.example.ui.theme.JarvisTheme
 import com.example.ui.theme.JarvisTypography
 import com.example.ui.theme.LocalJarvisPalette
@@ -62,10 +62,10 @@ import com.example.ui.theme.LocalJarvisPalette
 class MainActivity : ComponentActivity() {
 
     private enum class Route {
+        POWER_ON,
         HOME,
         SETTINGS,
         API_KEY,
-        VOICE_PICKER,
         IDENTITY,
         ACCESSIBILITY_EXPLAINER
     }
@@ -93,29 +93,28 @@ class MainActivity : ComponentActivity() {
             val audioLevel by controller.audioLevel.collectAsState()
             val hasApiKey by controller.prefs.hasApiKeyFlow.collectAsState()
             val maskedKey by controller.prefs.maskedApiKeyFlow.collectAsState()
-            val selectedVoice by controller.prefs.voiceFlow.collectAsState()
             val selectedLanguage by controller.prefs.languageFlow.collectAsState()
-            val assistantName by controller.prefs.assistantNameFlow.collectAsState()
             val userName by controller.prefs.userNameFlow.collectAsState()
+            val userTitle by controller.prefs.userTitleFlow.collectAsState()
+            val userProgram by controller.prefs.userProgramFlow.collectAsState()
             val continuousHandsFree by controller.prefs.continuousHandsFreeFlow.collectAsState()
             val wakeWordEnabled by controller.prefs.wakeWordEnabledFlow.collectAsState()
-            val wakePreset by controller.prefs.wakePresetFlow.collectAsState()
             val wakeModelInstalled by controller.wakeModelInstalled.collectAsState()
             val wakeModelDownloading by controller.wakeModelDownloading.collectAsState()
             val wakeModelProgress by controller.wakeModelProgress.collectAsState()
             val phoneTaskRunning by controller.phoneTaskRunning.collectAsState()
             val transientError by controller.transientError.collectAsState()
 
-            var route by remember { mutableStateOf(Route.HOME) }
+            var route by remember { mutableStateOf(Route.POWER_ON) }
+            var subReturnRoute by remember { mutableStateOf(Route.SETTINGS) }
 
-            BackHandler(enabled = route != Route.HOME) {
+            BackHandler(enabled = route != Route.HOME && route != Route.POWER_ON) {
                 route = when (route) {
-                    Route.API_KEY,
-                    Route.VOICE_PICKER,
+                    Route.API_KEY -> Route.SETTINGS
                     Route.IDENTITY,
-                    Route.ACCESSIBILITY_EXPLAINER -> Route.SETTINGS
+                    Route.ACCESSIBILITY_EXPLAINER -> subReturnRoute
                     Route.SETTINGS -> Route.HOME
-                    Route.HOME -> Route.HOME
+                    Route.HOME, Route.POWER_ON -> route
                 }
             }
 
@@ -124,60 +123,68 @@ class MainActivity : ComponentActivity() {
                     AnimatedContent(
                         targetState = route,
                         transitionSpec = {
-                            fadeIn(animationSpec = tween(220)) togetherWith
-                                fadeOut(animationSpec = tween(180))
+                            fadeIn(animationSpec = tween(320)) togetherWith
+                                fadeOut(animationSpec = tween(220))
                         },
                         label = "moseur_nav"
                     ) { currentRoute ->
                         when (currentRoute) {
+                            Route.POWER_ON -> PowerOnScreen(
+                                onActivated = {
+                                    route = Route.HOME
+                                }
+                            )
+
                             Route.HOME -> HomeScreen(
-                                assistantName = assistantName,
                                 orbState = orbState,
                                 audioLevel = audioLevel,
                                 hasApiKey = hasApiKey,
                                 continuousHandsFree = continuousHandsFree,
                                 phoneTaskRunning = phoneTaskRunning,
                                 transientError = transientError,
-                                onOrbTap = { controller.toggleManualSession() },
-                                onStopTask = { controller.cancelActiveTask() },
+                                onStartSession = { controller.startSession() },
+                                onStopSession = { controller.stopSession() },
+                                onOpenControl = {
+                                    subReturnRoute = Route.HOME
+                                    route = Route.ACCESSIBILITY_EXPLAINER
+                                },
+                                onOpenCharacter = {
+                                    subReturnRoute = Route.HOME
+                                    route = Route.IDENTITY
+                                },
                                 onOpenSettings = { route = Route.SETTINGS }
                             )
 
                             Route.SETTINGS -> SettingsScreen(
+                                prefs = controller.prefs,
                                 maskedApiKey = maskedKey,
-                                selectedVoice = selectedVoice,
                                 selectedLanguage = selectedLanguage,
-                                assistantName = assistantName,
+                                userName = userName,
+                                userTitle = userTitle,
                                 continuousHandsFree = continuousHandsFree,
                                 wakeWordEnabled = wakeWordEnabled,
-                                wakePreset = wakePreset,
                                 wakeModelInstalled = wakeModelInstalled,
                                 wakeModelDownloading = wakeModelDownloading,
                                 wakeModelProgress = wakeModelProgress,
                                 isDarkTheme = isDark,
                                 onBack = { route = Route.HOME },
                                 onOpenApiKey = { route = Route.API_KEY },
-                                onOpenVoicePicker = { route = Route.VOICE_PICKER },
                                 onCycleLanguage = {
                                     val list = JarvisConstants.ALL_LANGUAGES
                                     val idx = list.indexOf(selectedLanguage.lowercase())
                                     val next = list[(idx + 1) % list.size]
                                     controller.prefs.setLanguage(next)
                                 },
-                                onOpenIdentity = { route = Route.IDENTITY },
+                                onOpenIdentity = {
+                                    subReturnRoute = Route.SETTINGS
+                                    route = Route.IDENTITY
+                                },
                                 onToggleContinuousHandsFree = { enabled ->
                                     controller.prefs.setContinuousHandsFree(enabled)
                                 },
                                 onToggleWakeWord = { enabled ->
                                     controller.prefs.setWakeWordEnabled(enabled)
-                                    controller.syncWakeWordServiceState()
-                                },
-                                onCycleWakePreset = {
-                                    val presets = JarvisConstants.WAKE_PRESETS.map { it.first }
-                                    val idx = presets.indexOf(wakePreset)
-                                    val next = presets[(idx + 1) % presets.size]
-                                    controller.prefs.setWakePreset(next)
-                                    controller.restartWakeWordIfRunning()
+                                    controller.onWakeWordSettingChanged(enabled)
                                 },
                                 onWakeModelAction = {
                                     if (!wakeModelDownloading) {
@@ -192,12 +199,14 @@ class MainActivity : ComponentActivity() {
                                     controller.prefs.setDarkTheme(dark)
                                 },
                                 onOpenPhoneControlExplainer = {
+                                    subReturnRoute = Route.SETTINGS
                                     route = Route.ACCESSIBILITY_EXPLAINER
                                 }
                             )
 
                             Route.API_KEY -> ApiKeyEntryView(
-                                initialKey = controller.prefs.getApiKey().orEmpty(),
+                                initialKey = controller.prefs.getUserOverrideKey().orEmpty(),
+                                isUsingDefaultKey = controller.prefs.isUsingDefaultKey(),
                                 onSave = { key ->
                                     controller.prefs.setApiKey(key)
                                     route = Route.SETTINGS
@@ -208,31 +217,26 @@ class MainActivity : ComponentActivity() {
                                 onCancel = { route = Route.SETTINGS }
                             )
 
-                            Route.VOICE_PICKER -> VoicePickerScreen(
-                                prefs = controller.prefs,
-                                selectedVoice = selectedVoice,
-                                onSelectVoice = { voice -> controller.prefs.setVoice(voice) },
-                                onBack = { route = Route.SETTINGS }
-                            )
-
                             Route.IDENTITY -> IdentityEditorView(
-                                initialAssistantName = assistantName,
                                 initialUserName = userName,
-                                onSave = { newAssistant, newUser ->
-                                    controller.prefs.setAssistantName(newAssistant)
-                                    controller.prefs.setUserName(newUser)
-                                    route = Route.SETTINGS
+                                initialUserTitle = userTitle,
+                                initialUserProgram = userProgram,
+                                onSave = { newName, newTitle, newProgram ->
+                                    controller.prefs.setUserName(newName)
+                                    controller.prefs.setUserTitle(newTitle)
+                                    controller.prefs.setUserProgram(newProgram)
+                                    route = subReturnRoute
                                 },
-                                onBack = { route = Route.SETTINGS }
+                                onBack = { route = subReturnRoute }
                             )
 
                             Route.ACCESSIBILITY_EXPLAINER -> AccessibilityExplainerView(
-                                onBack = { route = Route.SETTINGS }
+                                onBack = { route = subReturnRoute }
                             )
                         }
                     }
 
-                    if (showBatteryPrompt) {
+                    if (showBatteryPrompt && route != Route.POWER_ON) {
                         BatteryExemptionOverlay(
                             onAllow = {
                                 controller.prefs.markBatteryPromptShown()
@@ -328,7 +332,7 @@ private fun BatteryExemptionOverlay(
             )
             Spacer(modifier = Modifier.height(14.dp))
             Text(
-                text = "Allow unrestricted battery use so Hey Moseur can keep listening when the screen is off.",
+                text = "Allow unrestricted battery use so MOSEUR AI CONTROL can keep listening when the screen is off.",
                 style = JarvisTypography.bodyLight,
                 color = palette.secondary
             )

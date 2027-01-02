@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Hey Moseur"
+rootProject.name = "MOSEUR AI CONTROL"
 
 include(":app")

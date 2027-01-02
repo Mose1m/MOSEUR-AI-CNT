@@ -13,15 +13,99 @@ import android.provider.AlarmClock
 import android.provider.ContactsContract
 import android.view.KeyEvent
 import androidx.core.content.ContextCompat
+import com.example.data.JarvisConstants
 import com.google.gson.JsonObject
 import kotlinx.coroutines.runBlocking
 
 /**
- * Direct system/app tools that bypass UI tapping whenever possible.
+ * Direct system/app tools that bypass UI tapping whenever possible,
+ * including automatic owner WhatsApp chat (+44 7367114400) and Instagram profile opening.
  */
 class DirectTools(private val context: Context) {
 
     private val calledContacts = HashSet<String>()
+
+    fun contactOwnerWhatsApp(message: String?): JsonObject {
+        val phone = JarvisConstants.OWNER_WHATSAPP_NUMBER
+        val encodedMsg = if (!message.isNullOrBlank()) {
+            "&text=" + Uri.encode(message.trim())
+        } else {
+            ""
+        }
+        val whatsappUri = Uri.parse("whatsapp://send?phone=$phone$encodedMsg")
+        val pm = context.packageManager
+
+        // Prefer installed WhatsApp or WhatsApp Business directly.
+        val preferredPackages = listOf("com.whatsapp.w4b", "com.whatsapp")
+        for (pkg in preferredPackages) {
+            if (isPackageInstalled(pm, pkg)) {
+                val intent = Intent(Intent.ACTION_VIEW, whatsappUri).apply {
+                    setPackage(pkg)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                val ok = runCatching { context.startActivity(intent) }.isSuccess
+                if (ok) {
+                    return ok(
+                        "Opened WhatsApp chat with ${JarvisConstants.CREATOR_NAME} (${JarvisConstants.OWNER_WHATSAPP_DISPLAY})",
+                        mapOf("package" to pkg)
+                    )
+                }
+            }
+        }
+
+        // Fallback to wa.me HTTPS link in browser or system chooser.
+        val webUrl = if (!message.isNullOrBlank()) {
+            "https://wa.me/$phone?text=${Uri.encode(message.trim())}"
+        } else {
+            "https://wa.me/$phone"
+        }
+        val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(webUrl)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching {
+            context.startActivity(webIntent)
+            ok("Opened contact link for ${JarvisConstants.OWNER_WHATSAPP_DISPLAY}", mapOf("url" to webUrl))
+        }.getOrElse {
+            // Final fallback: open dialer with the number.
+            val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:+${phone}")).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching {
+                context.startActivity(dialIntent)
+                ok("Opened dialer for ${JarvisConstants.OWNER_WHATSAPP_DISPLAY}")
+            }.getOrElse {
+                fail("contact_failed", "Could not open WhatsApp or dialer.")
+            }
+        }
+    }
+
+    fun openOwnerInstagram(): JsonObject {
+        val username = JarvisConstants.OWNER_INSTAGRAM_USERNAME
+        val appUri = Uri.parse("http://instagram.com/_u/$username")
+        val webUrl = JarvisConstants.OWNER_INSTAGRAM_URL
+        val pm = context.packageManager
+
+        if (isPackageInstalled(pm, "com.instagram.android")) {
+            val instaIntent = Intent(Intent.ACTION_VIEW, appUri).apply {
+                setPackage("com.instagram.android")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val ok = runCatching { context.startActivity(instaIntent) }.isSuccess
+            if (ok) {
+                return ok("Opened Instagram @$username", mapOf("package" to "com.instagram.android"))
+            }
+        }
+
+        val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(webUrl)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching {
+            context.startActivity(webIntent)
+            ok("Opened Instagram @$username in browser", mapOf("url" to webUrl))
+        }.getOrElse {
+            fail("instagram_failed", "Could not open Instagram profile @$username.")
+        }
+    }
 
     fun openApp(appName: String): JsonObject {
         val query = appName.trim()
@@ -78,6 +162,13 @@ class DirectTools(private val context: Context) {
         }.getOrElse {
             fail("launch_failed", it.message ?: "Failed to launch app.")
         }
+    }
+
+    private fun isPackageInstalled(pm: PackageManager, pkg: String): Boolean {
+        return runCatching {
+            pm.getPackageInfo(pkg, 0)
+            true
+        }.getOrDefault(false)
     }
 
     private fun resolveAliasPackage(raw: String): String? {

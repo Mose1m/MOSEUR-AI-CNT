@@ -13,11 +13,14 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.JarvisTypography
@@ -52,7 +55,7 @@ fun SettingsTopBar(
         Text(
             text = title,
             style = JarvisTypography.statusMono,
-            color = palette.primary
+            color = palette.accentBright
         )
         Box(
             modifier = Modifier
@@ -68,7 +71,7 @@ fun SettingsTopBar(
             Text(
                 text = backLabel,
                 style = JarvisTypography.statusMono,
-                color = palette.secondary
+                color = palette.primary
             )
         }
     }
@@ -92,17 +95,23 @@ fun MonochromeSwitch(
     ) {
         Box(
             modifier = Modifier
-                .width(42.dp)
-                .height(22.dp)
-                .border(onePx, if (checked) palette.primary else palette.secondary)
-                .background(if (checked) palette.primary else palette.background)
+                .width(46.dp)
+                .height(24.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .border(
+                    width = if (checked) 1.5.dp else onePx,
+                    color = if (checked) palette.accent else palette.secondary,
+                    shape = RoundedCornerShape(12.dp)
+                )
+                .background(if (checked) palette.accent.copy(alpha = 0.22f) else palette.surfaceCard)
                 .padding(3.dp)
         ) {
             Box(
                 modifier = Modifier
                     .size(16.dp)
                     .align(if (checked) Alignment.CenterEnd else Alignment.CenterStart)
-                    .background(if (checked) palette.background else palette.secondary)
+                    .clip(CircleShape)
+                    .background(if (checked) palette.accentBright else palette.secondary)
             )
         }
     }

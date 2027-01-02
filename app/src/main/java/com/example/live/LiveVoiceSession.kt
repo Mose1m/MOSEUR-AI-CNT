@@ -20,9 +20,8 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Manages one live Gemini voice conversation, audio routing, tool loop,
- * silence watchdog (disabled when continuous hands-free mode is ON),
- * voice-switch reconnection, and up to 2 transient reconnect retries.
+ * Manages one live Gemini voice conversation using MOSEUR's deep dark male voice (Charon),
+ * audio routing, AEC barge-in, tool loop, and optional continuous hands-free mode.
  */
 class LiveVoiceSession(
     private val context: Context,
@@ -57,7 +56,6 @@ class LiveVoiceSession(
 
     private val active = AtomicBoolean(false)
     private val toolRunning = AtomicBoolean(false)
-    private val pendingVoiceReconnect = AtomicBoolean(false)
 
     @Volatile
     private var currentState: OrbState = OrbState.LISTENING
@@ -121,10 +119,6 @@ class LiveVoiceSession(
         stopInternal(notify = true)
     }
 
-    fun requestVoiceReconnect() {
-        pendingVoiceReconnect.set(true)
-    }
-
     private fun connectSocket(apiKey: String) {
         if (!active.get()) return
         setupCompleted = false
@@ -132,8 +126,9 @@ class LiveVoiceSession(
         client = newClient
 
         val prompt = PromptBuilder.build(
-            assistantName = prefs.getAssistantName(),
             userName = prefs.getUserName(),
+            userTitle = prefs.getUserTitle(),
+            userProgram = prefs.getUserProgram(),
             language = prefs.getLanguage()
         )
 
@@ -161,10 +156,6 @@ class LiveVoiceSession(
                 override fun onInterrupted() {
                     markActivity()
                     pcmPlayer.interrupt()
-                    if (pendingVoiceReconnect.getAndSet(false)) {
-                        reconnectQuietly()
-                        return
-                    }
                     if (!toolRunning.get()) {
                         updateState(OrbState.LISTENING)
                     }
@@ -172,12 +163,6 @@ class LiveVoiceSession(
 
                 override fun onTurnComplete() {
                     markActivity()
-                    if (pendingVoiceReconnect.getAndSet(false)) {
-                        scope.launch {
-                            pcmPlayer.awaitDrain(6_000L)
-                            if (active.get()) reconnectQuietly()
-                        }
-                    }
                 }
 
                 override fun onInputTranscription(text: String) {
@@ -267,7 +252,6 @@ class LiveVoiceSession(
         silenceWatchJob = scope.launch {
             while (isActive && active.get()) {
                 delay(500L)
-                // Stay live continuously when user enables permanent hands-free mode.
                 if (prefs.isContinuousHandsFree()) {
                     continue
                 }

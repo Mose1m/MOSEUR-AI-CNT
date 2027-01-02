@@ -37,10 +37,7 @@ class JarvisController private constructor(context: Context) {
     private val wakeWordEngine = WakeWordEngine(appContext)
     private val toolDispatcher = ToolDispatcher(
         context = appContext,
-        prefs = prefs,
-        onVoiceSwitched = {
-            activeSession?.requestVoiceReconnect()
-        }
+        prefs = prefs
     )
 
     private val _orbState = MutableStateFlow(OrbState.STANDBY)
@@ -66,6 +63,10 @@ class JarvisController private constructor(context: Context) {
 
     @Volatile
     private var activeSession: LiveVoiceSession? = null
+
+    @Volatile
+    private var pausedByUser = false
+
     private var errorClearJob: Job? = null
 
     fun refreshWakeModelState() {
@@ -85,6 +86,7 @@ class JarvisController private constructor(context: Context) {
                 _wakeModelInstalled.value = true
                 _wakeModelDownloading.value = false
                 _wakeModelProgress.value = 1f
+                pausedByUser = false
                 syncWakeWordServiceState()
             }.onFailure { err ->
                 _wakeModelDownloading.value = false
@@ -106,6 +108,7 @@ class JarvisController private constructor(context: Context) {
     fun syncWakeWordServiceState() {
         refreshWakeModelState()
         val canWakeListen = prefs.isWakeWordEnabled() &&
+            !pausedByUser &&
             hasRecordAudioPermission() &&
             _wakeModelInstalled.value
         val shouldKeepService = canWakeListen || (activeSession != null && hasRecordAudioPermission())
@@ -128,26 +131,9 @@ class JarvisController private constructor(context: Context) {
         }
     }
 
-    fun restartWakeWordIfRunning() {
-        micExecutor.execute {
-            wakeWordEngine.stopSync()
-            if (activeSession == null &&
-                prefs.isWakeWordEnabled() &&
-                hasRecordAudioPermission() &&
-                VoskModelLoader.isModelAvailable(appContext)
-            ) {
-                wakeWordEngine.start(
-                    phrases = prefs.activeWakePhrases(),
-                    onWakeDetected = { onWakePhraseDetected() },
-                    onError = { err -> showTransientError(err) }
-                )
-            }
-        }
-    }
-
     fun ensureWakeListeningIfStandby() {
         micExecutor.execute {
-            if (activeSession != null) return@execute
+            if (activeSession != null || pausedByUser) return@execute
             if (!prefs.isWakeWordEnabled() ||
                 !hasRecordAudioPermission() ||
                 !VoskModelLoader.isModelAvailable(appContext)
@@ -157,7 +143,6 @@ class JarvisController private constructor(context: Context) {
             }
             if (!wakeWordEngine.isRunning()) {
                 wakeWordEngine.start(
-                    phrases = prefs.activeWakePhrases(),
                     onWakeDetected = { onWakePhraseDetected() },
                     onError = { err -> showTransientError(err) }
                 )
@@ -171,6 +156,45 @@ class JarvisController private constructor(context: Context) {
         }
     }
 
+    fun onWakeWordSettingChanged(enabled: Boolean) {
+        if (enabled) pausedByUser = false
+        syncWakeWordServiceState()
+    }
+
+    fun startSession() {
+        micExecutor.execute {
+            pausedByUser = false
+            if (activeSession != null) return@execute
+            if (!hasRecordAudioPermission()) {
+                showTransientError("mic permission needed")
+                return@execute
+            }
+            if (prefs.getApiKey().isNullOrBlank()) {
+                showTransientError("add your api key in settings")
+                return@execute
+            }
+            wakeWordEngine.stopSync()
+            startLiveSessionInternal()
+        }
+    }
+
+    fun stopSession() {
+        micExecutor.execute {
+            pausedByUser = true
+            toolDispatcher.cancel()
+            _phoneTaskRunning.value = false
+            activeSession?.stop()
+            activeSession = null
+            wakeWordEngine.stopSync()
+            _orbState.value = OrbState.STANDBY
+            _audioLevel.value = 0f
+            JarvisForegroundService.updateNotificationState(appContext, taskRunning = false)
+            runCatching {
+                appContext.stopService(Intent(appContext, JarvisForegroundService::class.java))
+            }
+        }
+    }
+
     fun toggleManualSession() {
         micExecutor.execute {
             val running = activeSession
@@ -178,6 +202,7 @@ class JarvisController private constructor(context: Context) {
                 running.stop()
                 return@execute
             }
+            pausedByUser = false
             if (!hasRecordAudioPermission()) {
                 showTransientError("mic permission needed")
                 return@execute
@@ -198,19 +223,13 @@ class JarvisController private constructor(context: Context) {
     }
 
     fun stopAll() {
-        micExecutor.execute {
-            activeSession?.stop()
-            activeSession = null
-            wakeWordEngine.stopSync()
-            _orbState.value = OrbState.STANDBY
-            _audioLevel.value = 0f
-            _phoneTaskRunning.value = false
-        }
+        stopSession()
     }
 
     private fun onWakePhraseDetected() {
         micExecutor.execute {
             wakeWordEngine.stopSync()
+            if (pausedByUser) return@execute
             if (prefs.getApiKey().isNullOrBlank()) {
                 showTransientError("add your api key in settings")
                 if (prefs.isWakeWordEnabled() &&
@@ -218,7 +237,6 @@ class JarvisController private constructor(context: Context) {
                     VoskModelLoader.isModelAvailable(appContext)
                 ) {
                     wakeWordEngine.start(
-                        phrases = prefs.activeWakePhrases(),
                         onWakeDetected = { onWakePhraseDetected() },
                         onError = { err -> showTransientError(err) }
                     )
@@ -239,7 +257,7 @@ class JarvisController private constructor(context: Context) {
             onAudioLevel = { level -> _audioLevel.value = level },
             onPhoneTaskRunning = { running ->
                 _phoneTaskRunning.value = running
-                if (prefs.isWakeWordEnabled() && _wakeModelInstalled.value) {
+                if (prefs.isWakeWordEnabled() && _wakeModelInstalled.value && !pausedByUser) {
                     JarvisForegroundService.updateNotificationState(appContext, taskRunning = running)
                 }
             },
@@ -256,13 +274,13 @@ class JarvisController private constructor(context: Context) {
             _orbState.value = OrbState.STANDBY
             _audioLevel.value = 0f
             _phoneTaskRunning.value = false
-            if (prefs.isWakeWordEnabled() &&
+            if (!pausedByUser &&
+                prefs.isWakeWordEnabled() &&
                 hasRecordAudioPermission() &&
                 VoskModelLoader.isModelAvailable(appContext)
             ) {
                 JarvisForegroundService.updateNotificationState(appContext, taskRunning = false)
                 wakeWordEngine.start(
-                    phrases = prefs.activeWakePhrases(),
                     onWakeDetected = { onWakePhraseDetected() },
                     onError = { err -> showTransientError(err) }
                 )

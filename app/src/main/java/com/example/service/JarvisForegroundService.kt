@@ -114,7 +114,7 @@ class JarvisForegroundService : Service() {
             "running phone task"
         } else {
             val prefs = JarvisController.getInstance(this).prefs
-            if (prefs.isContinuousHandsFree()) "hands-free voice ready" else "listening in background"
+            if (prefs.isContinuousHandsFree()) "hands-free voice ready" else "listening for moseur"
         }
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)

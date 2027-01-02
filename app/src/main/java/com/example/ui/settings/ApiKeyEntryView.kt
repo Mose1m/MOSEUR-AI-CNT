@@ -42,6 +42,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun ApiKeyEntryView(
     initialKey: String,
+    isUsingDefaultKey: Boolean,
     onSave: (String) -> Unit,
     onClear: () -> Unit,
     onCancel: () -> Unit
@@ -68,7 +69,11 @@ fun ApiKeyEntryView(
         Spacer(modifier = Modifier.height(28.dp))
 
         Text(
-            text = "stored locally with hardware-backed encryption.",
+            text = if (isUsingDefaultKey && draft.isEmpty()) {
+                "using pre-configured default key. enter a custom key below to override, stored locally with encryption."
+            } else {
+                "stored locally with hardware-backed encryption. clear to fall back to the default key."
+            },
             style = JarvisTypography.bodyLight,
             color = palette.secondary
         )
@@ -79,13 +84,14 @@ fun ApiKeyEntryView(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 54.dp)
-                .border(onePx, palette.divider)
+                .background(palette.surfaceCard)
+                .border(onePx, palette.accent.copy(alpha = 0.65f))
                 .padding(horizontal = 14.dp, vertical = 16.dp),
             contentAlignment = Alignment.CenterStart
         ) {
             if (draft.isEmpty()) {
                 Text(
-                    text = "paste gemini api key",
+                    text = if (isUsingDefaultKey) "default key active · paste to override" else "paste gemini api key",
                     style = JarvisTypography.bodyLight,
                     color = palette.secondary
                 )
@@ -99,7 +105,7 @@ fun ApiKeyEntryView(
                 singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
                 textStyle = JarvisTypography.bodyLight.copy(color = palette.primary),
-                cursorBrush = SolidColor(palette.primary),
+                cursorBrush = SolidColor(palette.accentBright),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("api_key_input")

@@ -31,34 +31,35 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.JarvisConstants
+import com.example.data.JarvisPreferences
+import com.example.live.VoicePreviewPlayer
 import com.example.service.JarvisAccessibilityService
 import com.example.ui.theme.JarvisTypography
 import com.example.ui.theme.LocalJarvisPalette
 
 /**
- * Full-screen left-aligned monochrome settings separated by 1 px hairlines.
+ * Full-screen MOSEUR settings without wake-phrase selector and with a single locked
+ * deep dark male voice preview (Charon).
  */
 @Composable
 fun SettingsScreen(
+    prefs: JarvisPreferences,
     maskedApiKey: String,
-    selectedVoice: String,
     selectedLanguage: String,
-    assistantName: String,
+    userName: String,
+    userTitle: String,
     continuousHandsFree: Boolean,
     wakeWordEnabled: Boolean,
-    wakePreset: String,
     wakeModelInstalled: Boolean,
     wakeModelDownloading: Boolean,
     wakeModelProgress: Float,
     isDarkTheme: Boolean,
     onBack: () -> Unit,
     onOpenApiKey: () -> Unit,
-    onOpenVoicePicker: () -> Unit,
     onCycleLanguage: () -> Unit,
     onOpenIdentity: () -> Unit,
     onToggleContinuousHandsFree: (Boolean) -> Unit,
     onToggleWakeWord: (Boolean) -> Unit,
-    onCycleWakePreset: () -> Unit,
     onWakeModelAction: () -> Unit,
     onToggleTheme: (Boolean) -> Unit,
     onOpenPhoneControlExplainer: () -> Unit
@@ -71,6 +72,12 @@ fun SettingsScreen(
         mutableStateOf(JarvisAccessibilityService.isEnabled(context))
     }
 
+    val previewPlayer = remember(context, prefs) {
+        VoicePreviewPlayer(context = context, prefs = prefs)
+    }
+    var previewPlaying by remember { mutableStateOf(false) }
+    var previewError by remember { mutableStateOf<String?>(null) }
+
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -78,13 +85,30 @@ fun SettingsScreen(
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            previewPlayer.stop()
+        }
     }
 
     val wakeModelStatus = when {
         wakeModelDownloading -> "${(wakeModelProgress * 100).toInt()}%"
         wakeModelInstalled -> "installed · remove"
         else -> "download (~40mb)"
+    }
+
+    val identitySummary = buildString {
+        append(userName.ifBlank { JarvisConstants.DEFAULT_USER_NAME }.lowercase())
+        if (userTitle.isNotBlank()) {
+            append(" · ")
+            append(userTitle.lowercase())
+        }
+    }
+
+    val voiceValue = when {
+        previewPlaying -> "playing · tap to stop"
+        !previewError.isNullOrBlank() -> previewError.orEmpty().lowercase()
+        else -> JarvisConstants.VOICE_LABEL
     }
 
     Column(
@@ -95,7 +119,10 @@ fun SettingsScreen(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 24.dp, vertical = 12.dp)
     ) {
-        SettingsTopBar(title = "settings", backLabel = "done", onBack = onBack)
+        SettingsTopBar(title = "settings", backLabel = "done", onBack = {
+            previewPlayer.stop()
+            onBack()
+        })
 
         Spacer(modifier = Modifier.height(16.dp))
         HairlineDivider()
@@ -110,9 +137,21 @@ fun SettingsScreen(
 
         SettingsActionRow(
             label = "voice",
-            value = selectedVoice.lowercase(),
+            value = voiceValue,
+            valueHighlight = previewPlaying,
             testTag = "settings_voice_row",
-            onClick = onOpenVoicePicker
+            onClick = {
+                previewError = null
+                if (previewPlaying) {
+                    previewPlayer.stop()
+                    previewPlaying = false
+                } else {
+                    previewPlayer.playPreview(
+                        onState = { playing -> previewPlaying = playing },
+                        onError = { err -> previewError = err }
+                    )
+                }
+            }
         )
         HairlineDivider()
 
@@ -126,7 +165,7 @@ fun SettingsScreen(
 
         SettingsActionRow(
             label = "identity",
-            value = assistantName.lowercase(),
+            value = identitySummary,
             testTag = "settings_identity_row",
             onClick = onOpenIdentity
         )
@@ -141,18 +180,10 @@ fun SettingsScreen(
         HairlineDivider()
 
         SettingsSwitchRow(
-            label = "wake word",
+            label = "wake word (moseur)",
             checked = wakeWordEnabled,
             testTag = "settings_wake_word_row",
             onCheckedChange = onToggleWakeWord
-        )
-        HairlineDivider()
-
-        SettingsActionRow(
-            label = "wake phrase",
-            value = wakePreset.lowercase(),
-            testTag = "settings_wake_preset_row",
-            onClick = onCycleWakePreset
         )
         HairlineDivider()
 
@@ -166,7 +197,7 @@ fun SettingsScreen(
 
         SettingsActionRow(
             label = "theme",
-            value = if (isDarkTheme) "black" else "white",
+            value = if (isDarkTheme) "neon dark" else "light",
             testTag = "settings_theme_row",
             onClick = { onToggleTheme(!isDarkTheme) }
         )
@@ -175,6 +206,7 @@ fun SettingsScreen(
         SettingsActionRow(
             label = "phone control",
             value = if (accessibilityOn) "on" else "off",
+            valueHighlight = accessibilityOn,
             testTag = "settings_phone_control_row",
             onClick = onOpenPhoneControlExplainer
         )
@@ -196,6 +228,7 @@ private fun SettingsActionRow(
     label: String,
     value: String,
     testTag: String,
+    valueHighlight: Boolean = false,
     onClick: () -> Unit
 ) {
     val palette = LocalJarvisPalette.current
@@ -220,7 +253,7 @@ private fun SettingsActionRow(
         Text(
             text = value,
             style = JarvisTypography.statusMono,
-            color = palette.secondary
+            color = if (valueHighlight) palette.accentBright else palette.secondary
         )
     }
 }

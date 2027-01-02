@@ -1,7 +1,6 @@
 package com.example.tools
 
 import android.content.Context
-import com.example.data.JarvisConstants
 import com.example.data.JarvisPreferences
 import com.google.gson.JsonObject
 import java.util.ArrayDeque
@@ -12,13 +11,12 @@ import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Dispatches all 16 tools with safety guards, 25-step budget, 3-repeat stuck check,
+ * Dispatches all MOSEUR tools with safety guards, 25-step budget, 3-repeat stuck check,
  * 5s timeout, cancel flag, and a 50-entry in-memory audit log (never logging typed text or keys).
  */
 class ToolDispatcher(
     context: Context,
-    private val prefs: JarvisPreferences,
-    private val onVoiceSwitched: (String) -> Unit
+    @Suppress("unused") private val prefs: JarvisPreferences
 ) {
 
     data class AuditEntry(val timestampMs: Long, val tool: String, val ok: Boolean)
@@ -48,7 +46,7 @@ class ToolDispatcher(
     fun isPhoneTaskTool(name: String): Boolean {
         return name in setOf(
             "inspect_screen", "tap", "type_text", "scroll", "press_key", "wait",
-            "open_app", "open_url", "call_contact"
+            "open_app", "open_url", "call_contact", "contact_owner_whatsapp", "open_owner_instagram"
         )
     }
 
@@ -122,6 +120,8 @@ class ToolDispatcher(
 
             "open_app" -> directTools.openApp(args.str("app_name"))
             "open_url" -> directTools.openUrl(args.str("url"))
+            "contact_owner_whatsapp" -> directTools.contactOwnerWhatsApp(args.str("message").ifBlank { null })
+            "open_owner_instagram" -> directTools.openOwnerInstagram()
             "media_control" -> directTools.mediaControl(args.str("action"))
             "set_volume" -> directTools.setVolume(
                 percent = if (args.has("percent") && !args.get("percent").isJsonNull) args.int("percent") else null,
@@ -141,7 +141,6 @@ class ToolDispatcher(
                 name = args.str("name"),
                 userConfirmed = args.bool("user_confirmed", false)
             )
-            "set_voice" -> handleSetVoice(args.str("name"))
             "task_done" -> {
                 val summary = args.str("summary")
                 resetTaskState()
@@ -151,23 +150,6 @@ class ToolDispatcher(
                 }
             }
             else -> fail("unknown_tool", "Unknown tool: $name")
-        }
-    }
-
-    private fun handleSetVoice(rawName: String): JsonObject {
-        val matched = JarvisConstants.ALL_VOICES.firstOrNull {
-            it.equals(rawName.trim(), ignoreCase = true)
-        } ?: return fail(
-            "invalid_voice",
-            "Voice must be one of: ${JarvisConstants.ALL_VOICES.joinToString(", ")}"
-        )
-
-        prefs.setVoice(matched)
-        onVoiceSwitched(matched)
-        return JsonObject().apply {
-            addProperty("ok", true)
-            addProperty("voice", matched)
-            addProperty("message", "Voice switched to $matched.")
         }
     }
 
@@ -183,7 +165,6 @@ class ToolDispatcher(
     }
 
     private fun buildRepeatSignature(name: String, args: JsonObject): String {
-        // Never include typed text in any diagnostic or signature log.
         return when (name) {
             "type_text" -> "$name:${args.int("number")}:${args.str("label")}"
             else -> "$name:$args"
