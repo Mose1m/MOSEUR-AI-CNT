@@ -207,8 +207,20 @@ sealed interface ParsedCommand {
     data class OpenWhatsAppChat(
         val contactOrPhone: String,
         val message: String,
-        val preferBusiness: Boolean
+        val preferBusiness: Boolean,
+        val sendNow: Boolean = false
     ) : ParsedCommand
+    data class OpenChatInCurrentApp(
+        val contactOrPhone: String,
+        val message: String = "",
+        val sendNow: Boolean = false
+    ) : ParsedCommand
+    data class TypeMessageAndSend(
+        val text: String,
+        val sendNow: Boolean = true
+    ) : ParsedCommand
+    data object TapSendButton : ParsedCommand
+    data object ReadScreen : ParsedCommand
     data object StopSession : ParsedCommand
     data class DeepAiQuery(val prompt: String) : ParsedCommand
 }

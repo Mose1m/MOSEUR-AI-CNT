@@ -9,5 +9,5 @@
     <string name="cd_copy_spec">Copy mobile master prompt</string>
     <string name="cd_share_spec">Share mobile master prompt</string>
     <string name="ai_firebase_notice">Powered by live Gemini AI via Firebase AI Logic.</string>
-    <string name="accessibility_service_description">Allows Hey Moseur to perform hands-free device navigation (Home, Back, Recents, Notifications, Quick Settings, Screenshot, Lock Screen, Scroll, and tapping visible buttons) strictly when you ask by voice.</string>
+    <string name="accessibility_service_description">Allows Hey Moseur to perform hands-free device control (opening chats, typing and sending messages in WhatsApp/WhatsApp Business, reading visible screen text, scrolling, tapping buttons, Home, Back, Recents, Notifications, Quick Settings, Screenshot, and Lock Screen) strictly when you ask by voice.</string>
 </resources>

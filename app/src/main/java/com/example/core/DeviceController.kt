@@ -52,7 +52,20 @@ class DeviceController(private val context: Context) {
             is ParsedCommand.AccessibilityAction -> runAccessibilityAction(command.action)
             is ParsedCommand.TapOnScreen -> runTapOnScreen(command.query)
             is ParsedCommand.PlayYouTubeMusic -> playYouTubeMusic(command.query)
-            is ParsedCommand.OpenWhatsAppChat -> openWhatsAppChat(command.contactOrPhone, command.message, command.preferBusiness)
+            is ParsedCommand.OpenWhatsAppChat -> openWhatsAppChat(
+                command.contactOrPhone,
+                command.message,
+                command.preferBusiness,
+                command.sendNow
+            )
+            is ParsedCommand.OpenChatInCurrentApp -> runOpenChatInCurrentApp(
+                command.contactOrPhone,
+                command.message,
+                command.sendNow
+            )
+            is ParsedCommand.TypeMessageAndSend -> runTypeMessageAndSend(command.text, command.sendNow)
+            ParsedCommand.TapSendButton -> runTapSendButton()
+            ParsedCommand.ReadScreen -> runReadScreen()
             else -> ExecutionResult(
                 actionName = "NOOP",
                 target = "Local",
@@ -122,6 +135,37 @@ class DeviceController(private val context: Context) {
         return launchIntent(intent, "SET_TIMER", "Timer $minutesLabel", "Starting a $minutesLabel timer.")
     }
 
+    fun listInstalledAppNames(maxCount: Int = 45): List<String> {
+        return runCatching {
+            val pm = context.packageManager
+            val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            pm.queryIntentActivities(intent, 0)
+                .mapNotNull { it.loadLabel(pm)?.toString()?.trim() }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .sorted()
+                .take(maxCount)
+        }.getOrDefault(emptyList())
+    }
+
+    private fun findInstalledAppByName(query: String): Pair<String, String>? {
+        val q = query.trim().lowercase()
+        if (q.isBlank()) return null
+        return runCatching {
+            val pm = context.packageManager
+            val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val apps = pm.queryIntentActivities(intent, 0).mapNotNull { ri ->
+                val pkg = ri.activityInfo?.packageName ?: return@mapNotNull null
+                val label = ri.loadLabel(pm)?.toString()?.trim().orEmpty()
+                if (label.isBlank()) null else label to pkg
+            }
+            apps.firstOrNull { it.first.equals(q, ignoreCase = true) }
+                ?: apps.firstOrNull { it.first.lowercase().startsWith(q) }
+                ?: apps.firstOrNull { it.first.lowercase().contains(q) }
+                ?: apps.firstOrNull { it.second.lowercase().contains(q.replace(" ", "")) }
+        }.getOrNull()
+    }
+
     private fun openApp(appName: String, packageCandidates: List<String>): ExecutionResult {
         val pm = context.packageManager
         for (pkg in packageCandidates) {
@@ -131,12 +175,23 @@ class DeviceController(private val context: Context) {
                 return launchIntent(launch, "OPEN_APP", appName, "Opening $appName.")
             }
         }
+        // Dynamic discovery: opens ANY installed app by label on Android 11+
+        val dynamicMatch = findInstalledAppByName(appName)
+        if (dynamicMatch != null) {
+            val launch = pm.getLaunchIntentForPackage(dynamicMatch.second)
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                return launchIntent(launch, "OPEN_APP", dynamicMatch.first, "Opening ${dynamicMatch.first}.")
+            }
+        }
         // Smart browser fallback for well-known services
         val webFallback = when (appName.lowercase()) {
             "youtube" -> "https://m.youtube.com"
             "gmail" -> "https://mail.google.com"
             "maps" -> "https://maps.google.com"
             "github" -> "https://github.com"
+            "instagram" -> "https://instagram.com"
+            "facebook" -> "https://facebook.com"
             else -> null
         }
         if (webFallback != null) {
@@ -150,7 +205,7 @@ class DeviceController(private val context: Context) {
             target = appName,
             state = TaskExecutionState.BLOCKED,
             spokenReply = "$appName is not installed on this device.",
-            evidence = "No launch intent for ${packageCandidates.joinToString()}"
+            evidence = "No launch intent for $appName / ${packageCandidates.joinToString()}"
         )
     }
 
@@ -216,6 +271,8 @@ class DeviceController(private val context: Context) {
             "volume", "sound" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Settings.Panel.ACTION_VOLUME else Settings.ACTION_SOUND_SETTINGS
             "display", "brightness" -> Settings.ACTION_DISPLAY_SETTINGS
             "battery" -> Intent.ACTION_POWER_USAGE_SUMMARY
+            "accessibility" -> Settings.ACTION_ACCESSIBILITY_SETTINGS
+            "apps" -> Settings.ACTION_APPLICATION_SETTINGS
             else -> Settings.ACTION_SETTINGS
         }
         val intent = Intent(action).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
@@ -225,20 +282,38 @@ class DeviceController(private val context: Context) {
     private fun adjustVolume(direction: Int): ExecutionResult {
         return runCatching {
             val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            val adjust = when {
-                direction > 0 -> AudioManager.ADJUST_RAISE
-                direction < 0 -> AudioManager.ADJUST_LOWER
-                else -> AudioManager.ADJUST_SAME
-            }
-            audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, adjust, AudioManager.FLAG_SHOW_UI)
-            val current = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
             val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-            val label = when {
-                direction > 0 -> "Volume raised to $current/$max."
-                direction < 0 -> "Volume lowered to $current/$max."
-                else -> "Media volume is $current/$max."
+            when (direction) {
+                -99 -> {
+                    audio.setStreamVolume(AudioManager.STREAM_MUSIC, 0, AudioManager.FLAG_SHOW_UI)
+                    ExecutionResult("VOLUME", "Muted", TaskExecutionState.SUCCEEDED, "Media volume muted.", "STREAM_MUSIC=0")
+                }
+                99 -> {
+                    audio.setStreamVolume(AudioManager.STREAM_MUSIC, max, AudioManager.FLAG_SHOW_UI)
+                    ExecutionResult("VOLUME", "Max", TaskExecutionState.SUCCEEDED, "Media volume set to maximum.", "STREAM_MUSIC=$max")
+                }
+                -98 -> {
+                    audio.setStreamVolume(AudioManager.STREAM_MUSIC, (max / 2).coerceAtLeast(1), AudioManager.FLAG_SHOW_UI)
+                    ExecutionResult("VOLUME", "50%", TaskExecutionState.SUCCEEDED, "Media volume set to fifty percent.", "STREAM_MUSIC=${max / 2}")
+                }
+                else -> {
+                    val adjust = when {
+                        direction > 0 -> AudioManager.ADJUST_RAISE
+                        direction < 0 -> AudioManager.ADJUST_LOWER
+                        else -> AudioManager.ADJUST_SAME
+                    }
+                    repeat(2) {
+                        audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, adjust, AudioManager.FLAG_SHOW_UI)
+                    }
+                    val current = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+                    val label = when {
+                        direction > 0 -> "Volume raised to $current/$max."
+                        direction < 0 -> "Volume lowered to $current/$max."
+                        else -> "Media volume is $current/$max."
+                    }
+                    ExecutionResult("VOLUME", "$current/$max", TaskExecutionState.SUCCEEDED, label, "AudioManager.STREAM_MUSIC=$current/$max")
+                }
             }
-            ExecutionResult("VOLUME", "$current/$max", TaskExecutionState.SUCCEEDED, label, "AudioManager.STREAM_MUSIC=$current/$max")
         }.getOrElse { e ->
             ExecutionResult("VOLUME", "Audio", TaskExecutionState.FAILED, "Could not adjust volume.", e.javaClass.simpleName)
         }
@@ -295,7 +370,12 @@ class DeviceController(private val context: Context) {
         return searchYouTube(q)
     }
 
-    private fun openWhatsAppChat(contactOrPhone: String, message: String, preferBusiness: Boolean): ExecutionResult {
+    private fun openWhatsAppChat(
+        contactOrPhone: String,
+        message: String,
+        preferBusiness: Boolean,
+        sendNow: Boolean
+    ): ExecutionResult {
         val pm = context.packageManager
         val candidates = if (preferBusiness) {
             listOf("com.whatsapp.w4b", "com.whatsapp")
@@ -323,36 +403,136 @@ class DeviceController(private val context: Context) {
                 setPackage(installedPkg)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            return launchIntent(intent, "WHATSAPP_CHAT", "$appLabel • $digits", "Opening chat with $digits in $appLabel.")
+            val launchRes = launchIntent(intent, "WHATSAPP_CHAT", "$appLabel • $digits", "Opening chat with $digits in $appLabel.")
+            if (launchRes.state == TaskExecutionState.SUCCEEDED && sendNow && message.isNotBlank()) {
+                val acc = MoseurAccessibilityService.getInstance()
+                acc?.automateWhatsAppChat("", message, sendNow = true)
+            }
+            return launchRes
         }
 
         val launch = pm.getLaunchIntentForPackage(installedPkg)!!.apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         val launchRes = launchIntent(launch, "WHATSAPP_CHAT", "$appLabel • $contactOrPhone", "Opening $appLabel…")
-        if (launchRes.state == TaskExecutionState.SUCCEEDED && contactOrPhone.isNotBlank()) {
+        if (launchRes.state == TaskExecutionState.SUCCEEDED && (contactOrPhone.isNotBlank() || message.isNotBlank())) {
             val acc = MoseurAccessibilityService.getInstance()
             if (acc != null) {
-                acc.automateWhatsAppChat(contactOrPhone, message)
-                val msgNote = if (message.isNotBlank()) " and drafting '$message'" else ""
+                acc.automateWhatsAppChat(contactOrPhone, message, sendNow = sendNow)
+                val msgNote = when {
+                    message.isNotBlank() && sendNow -> " and sending '$message'"
+                    message.isNotBlank() -> " and typing '$message'"
+                    else -> ""
+                }
                 return ExecutionResult(
                     actionName = "WHATSAPP_CHAT",
-                    target = "$appLabel • $contactOrPhone",
+                    target = "$appLabel • ${contactOrPhone.ifBlank { "Current Chat" }}",
                     state = TaskExecutionState.SUCCEEDED,
                     spokenReply = "Opening $appLabel, searching for $contactOrPhone$msgNote.",
-                    evidence = "Accessibility automation triggered on $installedPkg"
+                    evidence = "Accessibility automation triggered on $installedPkg (sendNow=$sendNow)"
                 )
             } else {
                 return ExecutionResult(
                     actionName = "WHATSAPP_CHAT",
                     target = "$appLabel • $contactOrPhone",
                     state = TaskExecutionState.SUCCEEDED,
-                    spokenReply = "Opened $appLabel. Enable Accessibility Control in System tab to auto-open chat for $contactOrPhone.",
+                    spokenReply = "Opened $appLabel. Enable Accessibility Control in System tab for auto chat search & message sending.",
                     evidence = "Launched $installedPkg (Accessibility off)"
                 )
             }
         }
         return launchRes
+    }
+
+    private fun runOpenChatInCurrentApp(contactOrPhone: String, message: String, sendNow: Boolean): ExecutionResult {
+        val acc = MoseurAccessibilityService.getInstance()
+            ?: return ExecutionResult(
+                actionName = "OPEN_CHAT",
+                target = contactOrPhone,
+                state = TaskExecutionState.BLOCKED,
+                spokenReply = "Enable Accessibility Control in System tab to open chats hands-free.",
+                evidence = "Accessibility off"
+            )
+        acc.openChatInCurrentApp(contactOrPhone, message, sendNow)
+        val note = when {
+            message.isNotBlank() && sendNow -> " and sending '$message'"
+            message.isNotBlank() -> " and typing '$message'"
+            else -> ""
+        }
+        return ExecutionResult(
+            actionName = "OPEN_CHAT",
+            target = contactOrPhone,
+            state = TaskExecutionState.SUCCEEDED,
+            spokenReply = "Opening chat with $contactOrPhone$note.",
+            evidence = "openChatInCurrentApp(${acc.getActivePackage()})"
+        )
+    }
+
+    private fun runTypeMessageAndSend(text: String, sendNow: Boolean): ExecutionResult {
+        val acc = MoseurAccessibilityService.getInstance()
+            ?: return ExecutionResult(
+                actionName = "TYPE_MESSAGE",
+                target = text.take(24),
+                state = TaskExecutionState.BLOCKED,
+                spokenReply = "Enable Accessibility Control in System tab to type and send messages.",
+                evidence = "Accessibility off"
+            )
+        val ok = acc.typeTextIntoFocusedOrVisible(text, submitAfter = sendNow, preferMessageBox = true)
+        return ExecutionResult(
+            actionName = if (sendNow) "TYPE_AND_SEND" else "TYPE_TEXT",
+            target = text.take(28),
+            state = if (ok) TaskExecutionState.SUCCEEDED else TaskExecutionState.FAILED,
+            spokenReply = when {
+                ok && sendNow -> "Typed and sending message: $text."
+                ok -> "Typed: $text."
+                else -> "Could not find a message box on this screen. Open a chat first."
+            },
+            evidence = "typeTextIntoFocusedOrVisible(sendNow=$sendNow)=$ok"
+        )
+    }
+
+    private fun runTapSendButton(): ExecutionResult {
+        val acc = MoseurAccessibilityService.getInstance()
+            ?: return ExecutionResult(
+                actionName = "TAP_SEND",
+                target = "Send",
+                state = TaskExecutionState.BLOCKED,
+                spokenReply = "Enable Accessibility Control in System tab to press Send.",
+                evidence = "Accessibility off"
+            )
+        val ok = acc.clickSendButton()
+        return ExecutionResult(
+            actionName = "TAP_SEND",
+            target = "Send Button",
+            state = if (ok) TaskExecutionState.SUCCEEDED else TaskExecutionState.FAILED,
+            spokenReply = if (ok) "Message sent." else "Could not find the Send button on this screen.",
+            evidence = "clickSendButton()=$ok"
+        )
+    }
+
+    private fun runReadScreen(): ExecutionResult {
+        val acc = MoseurAccessibilityService.getInstance()
+            ?: return ExecutionResult(
+                actionName = "READ_SCREEN",
+                target = "Screen",
+                state = TaskExecutionState.BLOCKED,
+                spokenReply = "Enable Accessibility Control in System tab to read the screen.",
+                evidence = "Accessibility off"
+            )
+        val snap = acc.readScreenSnapshot(maxItems = 18)
+        val appName = snap.packageName.substringAfterLast('.').ifBlank { "this screen" }
+        val summary = if (snap.visibleLabels.isEmpty()) {
+            "I see $appName open, with no readable text buttons."
+        } else {
+            "On $appName, I see: ${snap.visibleLabels.take(8).joinToString(", ")}."
+        }
+        return ExecutionResult(
+            actionName = "READ_SCREEN",
+            target = snap.packageName,
+            state = TaskExecutionState.SUCCEEDED,
+            spokenReply = summary,
+            evidence = "${snap.visibleLabels.size} nodes read"
+        )
     }
 
     private fun runAccessibilityAction(action: String): ExecutionResult {
@@ -370,10 +550,14 @@ class DeviceController(private val context: Context) {
             "recents" -> service.openRecents()
             "notifications" -> service.openNotifications()
             "quick_settings" -> service.openQuickSettings()
+            "power_dialog" -> service.openPowerDialog()
+            "split_screen" -> service.toggleSplitScreen()
             "screenshot" -> service.takeScreenshot()
             "lock" -> service.lockScreen()
-            "scroll_down" -> service.scroll(down = true)
-            "scroll_up" -> service.scroll(down = false)
+            "scroll_down" -> service.scrollDirection("down")
+            "scroll_up" -> service.scrollDirection("up")
+            "scroll_left" -> service.scrollDirection("left")
+            "scroll_right" -> service.scrollDirection("right")
             else -> false
         }
         return ExecutionResult(

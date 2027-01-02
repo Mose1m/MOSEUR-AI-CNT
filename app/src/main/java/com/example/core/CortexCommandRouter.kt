@@ -73,13 +73,13 @@ object CortexCommandRouter {
         }
 
         // Stop continuous session voice command
-        if (lower.containsAny("stop listening", "turn off mic", "stop mic", "মাইক বন্ধ", "লিসেনিং বন্ধ", "স্টপ করো", "থামো")) {
+        if (lower.containsAny("stop listening", "turn off mic", "stop mic", "stop session", "মাইক বন্ধ", "লিসেনিং বন্ধ", "স্টপ করো")) {
             return ParsedCommand.StopSession
         }
 
-        // Capabilities / "what can you do" / "তুমি কি কি করতে পারবে"
+        // Capabilities
         if (lower.containsAny(
-                "what can you do", "your features", "help me", "what do you do",
+                "what can you do", "your features", "what do you do",
                 "tumi ki ki korte parbe", "ki ki korte paro",
                 "তুমি কি কি করতে পারবে", "তুমি কী কী করতে পারবে", "তুমি কি করতে পারো", "কী কী করতে পারো",
                 "तुम क्या कर सकते हो"
@@ -99,7 +99,16 @@ object CortexCommandRouter {
             return ParsedCommand.LocalIdentity("about")
         }
 
-        // Accessibility Device Control Actions (EN / BN / HI — explicit phrases to avoid accidental triggers)
+        // Read current screen aloud
+        if (lower.containsAny(
+                "read screen", "read the screen", "what's on my screen", "what is on screen",
+                "স্ক্রিনে কি আছে", "স্ক্রিনে কী আছে", "স্ক্রিন পড়ো", "স্ক্রিন পড়ো", "स्क्रीन पढ़ो"
+            )
+        ) {
+            return ParsedCommand.ReadScreen
+        }
+
+        // Accessibility Device Control Actions (EN / BN / HI)
         if (lower.containsAny("go home", "go to home", "press home", "হোম স্ক্রিনে যাও", "হোমে যাও", "होम स्क्रीन पर जाओ")) {
             return ParsedCommand.AccessibilityAction("home")
         }
@@ -115,6 +124,12 @@ object CortexCommandRouter {
         if (lower.containsAny("quick settings", "control center", "কুইক সেটিংস খোলো")) {
             return ParsedCommand.AccessibilityAction("quick_settings")
         }
+        if (lower.containsAny("split screen", "স্প্লিট স্ক্রিন")) {
+            return ParsedCommand.AccessibilityAction("split_screen")
+        }
+        if (lower.containsAny("power menu", "পাওয়ার মেনু")) {
+            return ParsedCommand.AccessibilityAction("power_dialog")
+        }
         if (lower.containsAny("take screenshot", "take a screenshot", "স্ক্রিনশট নাও", "স্ক্রিনশট তোলো", "स्क्रीनशॉट लो")) {
             return ParsedCommand.AccessibilityAction("screenshot")
         }
@@ -127,8 +142,16 @@ object CortexCommandRouter {
         if (lower.containsAny("scroll up", "swipe up", "উপরে স্ক্রল", "স্ক্রল আপ", "ऊपर स्क्रॉल")) {
             return ParsedCommand.AccessibilityAction("scroll_up")
         }
+        if (lower.containsAny("scroll left", "swipe left", "বামে স্ক্রল", "বাম দিকে স্ক্রল")) {
+            return ParsedCommand.AccessibilityAction("scroll_left")
+        }
+        if (lower.containsAny("scroll right", "swipe right", "ডানে স্ক্রল", "ডান দিকে স্ক্রল")) {
+            return ParsedCommand.AccessibilityAction("scroll_right")
+        }
         if (lower.startsWith("tap ") || lower.startsWith("click ") || lower.contains("ট্যাপ করো") || lower.contains("ক্লিক করো")) {
-            val target = text.replace(Regex("(?i)^(tap|click|on|ট্যাপ করো|ক্লিক করো)[:\\s]*"), "").trim()
+            val target = text.replace(Regex("(?i)^(tap|click|on|press|ট্যাপ করো|ক্লিক করো)[:\\s]*"), "")
+                .replace(Regex("(?i)\\s*(ট্যাপ করো|ক্লিক করো)$"), "")
+                .trim()
             if (target.isNotBlank()) return ParsedCommand.TapOnScreen(target)
         }
 
@@ -142,7 +165,7 @@ object CortexCommandRouter {
             return ParsedCommand.OpenMasterSpec
         }
 
-        // Torch / Flashlight (includes Bangla ASR alias "কানন টাচ" for "turn on torch")
+        // Torch / Flashlight
         if (lower.containsAny("torch", "flashlight", "flash light", "কানন টাচ", "ফ্ল্যাশলাইট", "লাইট", "টর্চ", "টচ", "टॉर्च", "फ्लैशलाइट")) {
             return when {
                 lower.containsAny("off", "band", "stop", "বন্ধ", "অফ", "ऑफ", "बंद") -> ParsedCommand.SetTorch(false)
@@ -198,18 +221,101 @@ object CortexCommandRouter {
             return ParsedCommand.SetTimer(seconds, "Hey Moseur Focus Timer")
         }
 
-        // Volume
+        // Volume controls (mute / max / 50% / up / down)
+        if (lower.containsAny("mute", "মিউট")) {
+            return ParsedCommand.AdjustVolume(-99)
+        }
+        if (lower.containsAny("full volume", "max volume", "ভলিউম ফুল")) {
+            return ParsedCommand.AdjustVolume(99)
+        }
         if (lower.containsAny("volume", "sound", "ভলিউম", "সাউন্ড", "वॉल्यूम", "आवाज")) {
             return when {
                 lower.containsAny("up", "high", "raise", "increase", "badhao", "বাড়াও", "বাড়াও", "बढ़ाओ") -> ParsedCommand.AdjustVolume(1)
                 lower.containsAny("down", "low", "kam", "decrease", "lower", "কমাও", "कम") -> ParsedCommand.AdjustVolume(-1)
+                lower.containsAny("half", "50", "মিডিয়াম") -> ParsedCommand.AdjustVolume(-98)
                 else -> ParsedCommand.OpenSettings("volume")
             }
         }
 
-        // Bengali-transliterated + EN YouTube Play Music (handles "ওপেন youtube এন্ড প্লে এনি মিউজিক"!)
+        // WhatsApp Business & WhatsApp (One-shot: open app + search chat + type message + optional auto-send!)
+        val mentionsWhatsApp = lower.containsAny(
+            "whatsapp", "what's app", "whats app", "হোয়াটসঅ্যাপ", "হোয়াটসঅ্যাপ", "হোয়াটস অ্যাপ", "হোয়াটস অ্যাপ", "ওয়াটসঅ্যাপ", "ওয়াটসঅ্যাপ"
+        )
+        if (mentionsWhatsApp) {
+            val preferBusiness = lower.containsAny("business", "w4b", "বিজনেস", "বিসনেস", "ব্যবসা")
+            val wantsSend = lower.containsAny("send", "pathao", "pathiye", "পাঠাও", "পাঠিয়ে", "পাঠিয়ে", "সেন্ড", "भेज")
+            val wantsChat = wantsSend || lower.containsAny("chat", "message", "msg", "type", "write", "চ্যাট", "মেসেজ", "ম্যাসেজ", "লিখো", "লেখো", "লিখে")
+            if (wantsChat) {
+                var messageBody = ""
+                val msgSplit = Regex("(?i)(saying|say|bole|text|message|likho|likhe|বলে|লিখে|লিখো|লেখো|মেসেজটা|মেসেজ)").findAll(text).lastOrNull()
+                var contactPart = text
+                if (msgSplit != null) {
+                    val tail = text.substring(msgSplit.range.last + 1)
+                        .replace(Regex("(?i)\\s*(and send|pathiye daw|pathao|পাঠিয়ে দাও|পাঠিয়ে দাও|পাঠাও|সেন্ড করো|করে দাও)$"), "")
+                        .replace(Regex("(?i)^(is|that|je|যে|হলো|হল)\\s+"), "")
+                        .trim()
+                    if (tail.isNotBlank() && msgSplit.value.lowercase() !in listOf("message", "মেসেজ") || (tail.split(" ").size >= 2)) {
+                        messageBody = tail
+                        contactPart = text.substring(0, msgSplit.range.first)
+                    }
+                }
+                val cleanedContact = contactPart
+                    .replace(Regex("(?i)(open|and|the|on|in|to|with|for|whatsapp|whats app|what's app|business|chat|send|msg|er|ke|kore|ওপেন|অ্যান্ড|এন্ড|খুলে|খোলো|করে|এর|কে|চ্যাট|অন|পাঠাও|পাঠিয়ে|হোয়াটসঅ্যাপ|হোয়াটসঅ্যাপ|হোয়াটস অ্যাপ|হোয়াটস অ্যাপ|বিজনেস|বিসনেস)"), " ")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                if (cleanedContact.isNotBlank() || messageBody.isNotBlank()) {
+                    return ParsedCommand.OpenWhatsAppChat(
+                        contactOrPhone = cleanedContact,
+                        message = messageBody,
+                        preferBusiness = preferBusiness,
+                        sendNow = wantsSend && messageBody.isNotBlank()
+                    )
+                }
+            }
+            return if (preferBusiness) {
+                ParsedCommand.OpenApp("WhatsApp Business", listOf("com.whatsapp.w4b", "com.whatsapp"))
+            } else {
+                ParsedCommand.OpenApp("WhatsApp", listOf("com.whatsapp", "com.whatsapp.w4b"))
+            }
+        }
+
+        // Standalone "Open chat <contact>" inside currently open app (WhatsApp / WA Business / Telegram / Instagram)
+        if (lower.containsAny("open chat", "chat open", "চ্যাট ওপেন", "চ্যাট খোলো", "চ্যাট খুলো")) {
+            val contact = text
+                .replace(Regex("(?i)(open|the|chat|with|er|ke|ওপেন|খোলো|খুলো|করো|চ্যাট|এর|কে)"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (contact.isNotBlank()) {
+                return ParsedCommand.OpenChatInCurrentApp(contactOrPhone = contact)
+            }
+        }
+
+        // Standalone "Tap Send button" right now inside an open chat
+        if (lower in listOf("send", "send it", "send now", "press send", "tap send", "পাঠাও", "পাঠিয়ে দাও", "পাঠিয়ে দাও", "সেন্ড", "সেন্ড করো", "भेज दो", "भेजो")) {
+            return ParsedCommand.TapSendButton
+        }
+
+        // Standalone "Type this message and send" inside currently open chat (NO app switch!)
+        val directTypeAndSend = Regex("(?i)(?:এই মেসেজটা|মেসেজটা|মেসেজ|message|msg|text)?\\s*(?:লিখে পাঠাও|লিখে পাঠিয়ে দাও|লিখে পাঠিয়ে দাও|টাইপ করে পাঠাও|type and send|write and send|likhe pathao|send message|send msg)\\s*[:\\-]?\\s*(.+)").find(text)
+        if (directTypeAndSend != null) {
+            val body = directTypeAndSend.groupValues[1].trim()
+            if (body.isNotBlank()) return ParsedCommand.TypeMessageAndSend(text = body, sendNow = true)
+        }
+        val trailingSend = Regex("(?i)^(?:টাইপ করো|লেখো|লিখো|মেসেজ লেখো|type|write|say)\\s+(.+?)\\s+(?:and send|পাঠিয়ে দাও|পাঠিয়ে দাও|পাঠাও|সেন্ড করো|pathao)$").find(text)
+        if (trailingSend != null) {
+            val body = trailingSend.groupValues[1].trim()
+            if (body.isNotBlank()) return ParsedCommand.TypeMessageAndSend(text = body, sendNow = true)
+        }
+        // Standalone "Type <text>" without sending
+        val typeOnly = Regex("(?i)^(?:type|write|টাইপ করো|লেখো|লিখো)\\s+(.+)$").find(text)
+        if (typeOnly != null) {
+            val body = typeOnly.groupValues[1].trim()
+            if (body.isNotBlank()) return ParsedCommand.TypeMessageAndSend(text = body, sendNow = false)
+        }
+
+        // YouTube Play Music
         if (lower.containsAny("youtube", "ইউটিউব") &&
-            lower.containsAny("music", "song", "play", "মিউজিক", "প্লে", "গান", "सर्च", "गाना")
+            lower.containsAny("music", "song", "play", "মিউজিক", "প্লে", "গান", "गाना")
         ) {
             val cleaned = text.replace(
                 Regex("(?i)(open|and|play|any|on|in|for|youtube|music|song|video|search|ওপেন|এন্ড|প্লে|এনি|মিউজিক|ইউটিউব|গান|চালাও|সার্চ|খোঁজো)"),
@@ -227,6 +333,9 @@ object CortexCommandRouter {
         }
         if (lower.containsAny("next song", "skip song", "পরের গান")) {
             return ParsedCommand.MediaControl("next")
+        }
+        if (lower.containsAny("previous song", "আগের গান")) {
+            return ParsedCommand.MediaControl("previous")
         }
 
         // Settings panels
@@ -254,40 +363,8 @@ object CortexCommandRouter {
             return ParsedCommand.OpenCamera
         }
 
-        // WhatsApp Business & WhatsApp (Open chat / message / launch app)
-        val mentionsWhatsApp = lower.containsAny(
-            "whatsapp", "what's app", "whats app", "হোয়াটসঅ্যাপ", "হোয়াটসঅ্যাপ", "হোয়াটস অ্যাপ", "হোয়াটস অ্যাপ"
-        )
-        if (mentionsWhatsApp) {
-            val preferBusiness = lower.containsAny("business", "w4b", "বিজনেস", "বিসনেস", "ব্যবসা")
-            val wantsChat = lower.containsAny("chat", "message", "send", "msg", "চ্যাট", "মেসেজ", "ম্যাসেজ", "লিখো", "পাঠাও")
-            if (wantsChat) {
-                var afterChat = text
-                    .replace(Regex("(?i)(open|and|the|on|in|to|with|for|whatsapp|whats app|what's app|business|chat|message|send|msg|ওপেন|অ্যান্ড|এন্ড|চ্যাট|অন|মেসেজ|ম্যাসেজ|হোয়াটসঅ্যাপ|হোয়াটসঅ্যাপ|হোয়াটস অ্যাপ|হোয়াটস অ্যাপ|বিজনেস|বিসনেস)"), " ")
-                    .replace(Regex("\\s+"), " ")
-                    .trim()
-                var messageBody = ""
-                val msgSplit = Regex("(?i)\\b(saying|say|bole|text|বলে|মেসেজ)\\b").find(text)
-                if (msgSplit != null) {
-                    val tail = text.substring(msgSplit.range.last + 1).trim()
-                    if (tail.isNotBlank()) {
-                        messageBody = tail
-                        afterChat = afterChat.replace(tail, "").trim()
-                    }
-                }
-                if (afterChat.isNotBlank()) {
-                    return ParsedCommand.OpenWhatsAppChat(afterChat, messageBody, preferBusiness)
-                }
-            }
-            return if (preferBusiness) {
-                ParsedCommand.OpenApp("WhatsApp Business", listOf("com.whatsapp.w4b", "com.whatsapp"))
-            } else {
-                ParsedCommand.OpenApp("WhatsApp", listOf("com.whatsapp", "com.whatsapp.w4b"))
-            }
-        }
-
-        // Open known apps (EN / Bengali transliterated / Hinglish / HI)
-        if (lower.containsAny("open", "launch", "kholo", "ওপেন", "খোলো", "খুলুন", "खोलो")) {
+        // Open known OR ANY dynamically installed app!
+        if (lower.containsAny("open ", "launch ", "kholo", "ওপেন", "খোলো", "খুলুন", "खोलो")) {
             val appLookup = listOf(
                 "youtube music" to listOf("com.google.android.apps.youtube.music"),
                 "youtube" to listOf("com.google.android.youtube"),
@@ -312,8 +389,11 @@ object CortexCommandRouter {
                 "টেলিগ্রাম" to listOf("org.telegram.messenger"),
                 "snapchat" to listOf("com.snapchat.android"),
                 "phonepe" to listOf("com.phonepe.app"),
+                "ফোনপে" to listOf("com.phonepe.app"),
                 "gpay" to listOf("com.google.android.apps.nbu.paisa.user"),
-                "paytm" to listOf("net.one97.paytm")
+                "জিপে" to listOf("com.google.android.apps.nbu.paisa.user"),
+                "paytm" to listOf("net.one97.paytm"),
+                "পেটিএম" to listOf("net.one97.paytm")
             )
             for ((keyword, pkgs) in appLookup) {
                 if (lower.contains(keyword)) {
@@ -326,10 +406,20 @@ object CortexCommandRouter {
                         "ইনস্টাগ্রাম" -> "Instagram"
                         "ফেসবুক" -> "Facebook"
                         "টেলিগ্রাম" -> "Telegram"
+                        "ফোনপে" -> "PhonePe"
+                        "জিপে" -> "GPay"
+                        "পেটিএম" -> "Paytm"
                         else -> keyword.replaceFirstChar { it.uppercase() }
                     }
                     return ParsedCommand.OpenApp(pretty, pkgs)
                 }
+            }
+            // Fallback: extract app name for dynamic PackageManager resolution!
+            val extractedApp = text
+                .replace(Regex("(?i)(open|launch|kholo|app|অ্যাপ|ওপেন|খোলো|খুলুন|করো|खोलो)"), "")
+                .trim()
+            if (extractedApp.isNotBlank() && extractedApp.length <= 28) {
+                return ParsedCommand.OpenApp(extractedApp, emptyList())
             }
         }
 
@@ -339,9 +429,9 @@ object CortexCommandRouter {
             return ParsedCommand.DialNumber(target)
         }
 
-        // SMS draft
-        if (lower.containsAny("send sms", "text ", "message ", "মেসেজ")) {
-            val body = text.replace(Regex("(?i)(send sms|text|message|to|মেসেজ)"), "").trim()
+        // Explicit SMS draft (only when user says SMS explicitly so chat messages don't jump to SMS!)
+        if (lower.containsAny("send sms", "sms ")) {
+            val body = text.replace(Regex("(?i)(send sms|sms|to)"), "").trim()
             return ParsedCommand.SendSmsDraft("", body)
         }
 

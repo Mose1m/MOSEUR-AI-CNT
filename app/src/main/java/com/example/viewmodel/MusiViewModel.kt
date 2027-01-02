@@ -14,6 +14,7 @@ import com.example.core.CharacterVoicePlayer
 import com.example.core.CortexCommandRouter
 import com.example.core.DeviceController
 import com.example.core.DeviceTelemetryReader
+import com.example.core.JarvisAgentEngine
 import com.example.core.MoseurAccessibilityService
 import com.example.core.MoseurWakeService
 import com.example.core.PredictEngine
@@ -173,6 +174,30 @@ class MusiViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
         }
+        viewModelScope.launch {
+            MoseurWakeService.backgroundEvents.collect { evt ->
+                repository.addMessage(sender = "USER", text = evt.userText, pathLabel = "BG_VOICE", taskState = "QUEUED")
+                repository.addMessage(
+                    sender = "MUSI",
+                    text = evt.assistantText,
+                    pathLabel = evt.pathLabel,
+                    taskState = evt.stateName
+                )
+                repository.logAudit(
+                    triggerText = evt.userText,
+                    actionName = evt.actionName,
+                    target = evt.target,
+                    stateName = evt.stateName,
+                    permissionNote = "Hands-Free Background",
+                    evidence = evt.evidence
+                )
+                if (evt.actionName == "STOP_SESSION") {
+                    _isSessionActive.value = false
+                    updateSettings { it.copy(wakePhraseEnabled = false) }
+                    _coreState.value = restingCoreState()
+                }
+            }
+        }
         refreshTelemetry()
     }
 
@@ -211,9 +236,11 @@ class MusiViewModel(application: Application) : AndroidViewModel(application) {
         }
         _isSessionActive.value = true
         updateSettings { it.copy(wakePhraseEnabled = true) }
+        // Start persistent cross-app hands-free service so mic stays ON even inside WhatsApp Business!
+        MoseurWakeService.start(appContext, directSession = true)
         voiceEngine.playTone("wake", settings.value.audioTactility)
         voiceEngine.startListening(settings.value.voiceLocale)
-        _toastMessage.value = "START mode ON • Mic stays active until you tap STOP."
+        _toastMessage.value = "LIVE Hands-Free ON • Works across apps until you tap STOP."
     }
 
     fun stopAssistantSession() {
@@ -222,6 +249,7 @@ class MusiViewModel(application: Application) : AndroidViewModel(application) {
         voiceEngine.stopListening()
         voiceEngine.stopSpeaking()
         characterVoicePlayer.stop()
+        MoseurWakeService.stop(appContext)
         _coreState.value = restingCoreState()
     }
 
@@ -240,14 +268,24 @@ class MusiViewModel(application: Application) : AndroidViewModel(application) {
     fun onForegroundStateChanged(inForeground: Boolean, hasMicPermission: Boolean) {
         MoseurWakeService.isAppInForeground.value = inForeground
         if (inForeground) {
-            voiceEngine.resumeFromBackground()
-        } else {
-            // Stop foreground mic session cleanly when user leaves/closes the app
-            if (_isSessionActive.value) {
-                _isSessionActive.value = false
-                updateSettings { it.copy(wakePhraseEnabled = false) }
+            // Sync if user stopped session via persistent notification while in another app
+            if (_isSessionActive.value && !MoseurWakeService.isDirectSessionActive.value && MoseurWakeService.isRunning.value.not()) {
+                // Keep active if user explicitly left it running and OS didn't revoke it
+                if (!settings.value.wakePhraseEnabled) {
+                    _isSessionActive.value = false
+                }
             }
+            voiceEngine.resumeFromBackground()
+            if (_isSessionActive.value && !settings.value.privacyPaused && hasMicPermission) {
+                MoseurWakeService.start(appContext, directSession = true)
+            }
+        } else {
+            // DO NOT kill _isSessionActive! Hand off mic seamlessly to MoseurWakeService
+            // so commands keep working inside WhatsApp Business, YouTube, Home, etc.
             voiceEngine.pauseForBackground()
+            if (_isSessionActive.value && !settings.value.privacyPaused && hasMicPermission) {
+                MoseurWakeService.start(appContext, directSession = true)
+            }
         }
     }
 
@@ -266,15 +304,17 @@ class MusiViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startBackgroundWakeService() {
-        val started = MoseurWakeService.start(appContext)
+        val started = MoseurWakeService.start(appContext, directSession = _isSessionActive.value)
         _toastMessage.value = if (started) {
-            "Background wake listening started. Persistent notification active."
+            "Background voice service active. Persistent notification visible."
         } else {
             "Grant Microphone permission first before starting Background Wake."
         }
     }
 
     fun stopBackgroundWakeService() {
+        _isSessionActive.value = false
+        updateSettings { it.copy(wakePhraseEnabled = false) }
         MoseurWakeService.stop(appContext)
         _toastMessage.value = "Background wake service stopped."
     }
@@ -545,12 +585,22 @@ class MusiViewModel(application: Application) : AndroidViewModel(application) {
             is ParsedCommand.DeepAiQuery -> {
                 _coreState.value = if (settings.value.opticalStyle == OpticalStyle.SHARINGAN) OpticalCoreState.ADVANCED else OpticalCoreState.THINKING
                 val cfg = settings.value
-                val historyPairs = messages.value
-                    .filter { !it.isPlaceholderAi && it.taskState != TaskExecutionState.FAILED.name && it.text.isNotBlank() }
-                    .takeLast(8)
-                    .map { it.sender to it.text }
+                val agentMode = JarvisAgentEngine.mightNeedDeviceAction(command.prompt)
+                val promptForAi = if (agentMode) {
+                    JarvisAgentEngine.buildAgentContextPrompt(command.prompt, deviceController)
+                } else {
+                    command.prompt
+                }
+                val historyPairs = if (agentMode) {
+                    emptyList()
+                } else {
+                    messages.value
+                        .filter { !it.isPlaceholderAi && it.taskState != TaskExecutionState.FAILED.name && it.text.isNotBlank() }
+                        .takeLast(8)
+                        .map { it.sender to it.text }
+                }
                 val reply = aiRepository.respond(
-                    prompt = command.prompt,
+                    prompt = promptForAi,
                     locale = cfg.voiceLocale,
                     assistantName = cfg.assistantName,
                     creatorName = cfg.creatorName,
@@ -560,25 +610,48 @@ class MusiViewModel(application: Application) : AndroidViewModel(application) {
                     customAiEndpoint = cfg.customAiEndpoint,
                     customAiModel = cfg.customAiModel,
                     customAiApiKey = cfg.customAiApiKey,
-                    onStreamDelta = { partial -> _partialTranscript.value = partial.takeLast(120) }
+                    onStreamDelta = { partial -> if (!agentMode) _partialTranscript.value = partial.takeLast(120) }
                 )
                 _partialTranscript.value = ""
-                repository.addMessage(
-                    sender = "MUSI",
-                    text = reply.text,
-                    pathLabel = reply.sourceLabel,
-                    taskState = if (reply.isError) TaskExecutionState.FAILED.name else TaskExecutionState.SUCCEEDED.name,
-                    isPlaceholderAi = reply.isPlaceholder
-                )
-                repository.logAudit(
-                    triggerText = triggerText,
-                    actionName = "AI_QUERY",
-                    target = if (reply.isError) reply.sourceLabel else reply.sourceLabel,
-                    stateName = if (reply.isError) TaskExecutionState.FAILED.name else TaskExecutionState.SUCCEEDED.name,
-                    permissionNote = if (cfg.aiProvider == "OPENAI_COMPAT") "Owner Custom AI API" else "Firebase App Check",
-                    evidence = if (reply.isError) reply.text.take(90) else "Live AI reply"
-                )
-                if (!reply.isError) speakWithPreferredVoice(reply.text) else voiceEngine.resumeSessionListening(900L)
+                if (!reply.isError && agentMode) {
+                    val plan = JarvisAgentEngine.parseAndExecute(reply.text, deviceController)
+                    val anyFailed = plan.executedActions.any { it.state == TaskExecutionState.FAILED || it.state == TaskExecutionState.BLOCKED }
+                    val finalState = if (anyFailed) TaskExecutionState.BLOCKED.name else TaskExecutionState.SUCCEEDED.name
+                    val path = if (plan.wasActionPlan) "JARVIS_AGENT" else reply.sourceLabel
+                    repository.addMessage(
+                        sender = "MUSI",
+                        text = plan.spokenReply,
+                        pathLabel = path,
+                        taskState = finalState,
+                        isPlaceholderAi = reply.isPlaceholder
+                    )
+                    repository.logAudit(
+                        triggerText = triggerText,
+                        actionName = if (plan.wasActionPlan) "JARVIS_PLAN" else "AI_QUERY",
+                        target = if (plan.wasActionPlan) "${plan.executedActions.size} action(s)" else reply.sourceLabel,
+                        stateName = finalState,
+                        permissionNote = if (cfg.aiProvider == "OPENAI_COMPAT") "Owner Custom AI API" else "Firebase App Check",
+                        evidence = plan.executedActions.joinToString("; ") { "${it.actionName}=${it.state.name}" }.ifBlank { "Live AI reply" }
+                    )
+                    speakWithPreferredVoice(plan.spokenReply)
+                } else {
+                    repository.addMessage(
+                        sender = "MUSI",
+                        text = reply.text,
+                        pathLabel = reply.sourceLabel,
+                        taskState = if (reply.isError) TaskExecutionState.FAILED.name else TaskExecutionState.SUCCEEDED.name,
+                        isPlaceholderAi = reply.isPlaceholder
+                    )
+                    repository.logAudit(
+                        triggerText = triggerText,
+                        actionName = "AI_QUERY",
+                        target = reply.sourceLabel,
+                        stateName = if (reply.isError) TaskExecutionState.FAILED.name else TaskExecutionState.SUCCEEDED.name,
+                        permissionNote = if (cfg.aiProvider == "OPENAI_COMPAT") "Owner Custom AI API" else "Firebase App Check",
+                        evidence = if (reply.isError) reply.text.take(90) else "Live AI reply"
+                    )
+                    if (!reply.isError) speakWithPreferredVoice(reply.text) else voiceEngine.resumeSessionListening(900L)
+                }
                 delay(600L)
                 _coreState.value = restingCoreState()
             }

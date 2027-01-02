@@ -132,6 +132,9 @@ fun CoreScreen(
     onOpenMasterSpec: () -> Unit,
     isLiveGeminiEnabled: Boolean = true,
     isSessionActive: Boolean = false,
+    isAccessibilityEnabled: Boolean = false,
+    onOpenAccessibilitySettings: () -> Unit = {},
+    onSelectVoiceLocale: (com.example.model.VoiceLocaleOption) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var inputText by remember { mutableStateOf("") }
@@ -148,6 +151,8 @@ fun CoreScreen(
                 highlight = telemetry.torchOn
             ),
             QuickControlItem("WA Business", "open whatsapp business", Icons.Default.PlayArrow),
+            QuickControlItem("Read Screen", "read screen", Icons.Default.ImageSearch),
+            QuickControlItem("Send Msg", "send", Icons.AutoMirrored.Filled.Send),
             QuickControlItem("Alarm 7 AM", "set alarm 7 am", Icons.Default.Alarm),
             QuickControlItem("YouTube", "open youtube", Icons.Default.PlayArrow),
             QuickControlItem("Wi-Fi", "open wifi settings", Icons.Default.Wifi),
@@ -257,9 +262,9 @@ fun CoreScreen(
                             Text(
                                 text = when {
                                     partialTranscript.isNotBlank() -> partialTranscript
-                                    isSessionActive && isListening -> "LIVE • Listening continuously (say commands directly)"
-                                    isSessionActive -> "LIVE • Processing / ready for next command…"
-                                    else -> "Tap START once — mic stays ON until you tap STOP"
+                                    isSessionActive && isListening -> "LIVE • Always-ON across WhatsApp, YouTube & Home"
+                                    isSessionActive -> "LIVE • Hands-Free active (say commands directly)"
+                                    else -> "Tap START once — stays ON across apps until STOP"
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = if (isSessionActive) StatusEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -298,8 +303,16 @@ fun CoreScreen(
                             Spacer(Modifier.height(10.dp))
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.horizontalScroll(rememberScrollState())
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
                             ) {
+                                FilterChip(
+                                    selected = isAccessibilityEnabled,
+                                    onClick = onOpenAccessibilitySettings,
+                                    label = { Text(if (isAccessibilityEnabled) "Control ON" else "Enable Control") },
+                                    modifier = Modifier.testTag("core_accessibility_chip")
+                                )
                                 FilterChip(
                                     selected = settings.opticalStyle == OpticalStyle.SHARINGAN,
                                     onClick = onToggleOpticalStyle,
@@ -316,6 +329,22 @@ fun CoreScreen(
                                     label = { Text("Mobile Spec") },
                                     modifier = Modifier.testTag("open_spec_chip")
                                 )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                            ) {
+                                com.example.model.VoiceLocaleOption.entries.forEach { loc ->
+                                    FilterChip(
+                                        selected = settings.voiceLocale == loc,
+                                        onClick = { onSelectVoiceLocale(loc) },
+                                        label = { Text(loc.label) },
+                                        modifier = Modifier.testTag("locale_chip_${loc.name.lowercase()}")
+                                    )
+                                }
                             }
                         }
                     }

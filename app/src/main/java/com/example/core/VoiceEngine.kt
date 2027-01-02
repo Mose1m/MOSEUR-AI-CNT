@@ -20,10 +20,11 @@ import java.util.Locale
 private const val TAG = "VoiceEngine"
 
 /**
- * Simple Start / Stop continuous VoiceEngine:
- * - When session is STARTED, mic stays actively listening continuously for direct commands
- *   (no wake word needed!) and automatically resumes after every spoken reply.
- * - Stops immediately and cleanly the instant STOP is tapped or the app is closed/backgrounded.
+ * Stable continuous foreground VoiceEngine:
+ * - Reuses a single SpeechRecognizer instance across silent cycles to prevent ON/OFF flapping.
+ * - Uses extended silence timeouts so natural Bengali/Banglish/English sentences never cut off early.
+ * - Yields cleanly to MoseurWakeService when the user switches to another app (e.g. WhatsApp Business)
+ *   WITHOUT ending the hands-free session!
  */
 class VoiceEngine(
     private val context: Context,
@@ -50,6 +51,7 @@ class VoiceEngine(
     private var selectedVoiceName: String = ""
     private var pronunciations: List<PronunciationEntity> = emptyList()
     private var toneGenerator: ToneGenerator? = null
+    private var consecutiveSilentCycles: Int = 0
 
     private val restartRunnable = Runnable {
         if (!released && !pausedForBackground && !isSpeakingNow && isSessionActive()) {
@@ -59,7 +61,7 @@ class VoiceEngine(
 
     init {
         runCatching { tts = TextToSpeech(context.applicationContext, this) }
-        runCatching { toneGenerator = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 38) }
+        runCatching { toneGenerator = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 36) }
     }
 
     override fun onInit(status: Int) {
@@ -71,12 +73,12 @@ class VoiceEngine(
                     override fun onStart(utteranceId: String?) { isSpeakingNow = true }
                     override fun onDone(utteranceId: String?) {
                         isSpeakingNow = false
-                        if (isSessionActive()) scheduleRestart(450L)
+                        if (isSessionActive() && !pausedForBackground) scheduleRestart(550L)
                     }
                     @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) {
                         isSpeakingNow = false
-                        if (isSessionActive()) scheduleRestart(650L)
+                        if (isSessionActive() && !pausedForBackground) scheduleRestart(750L)
                     }
                 })
             }
@@ -131,12 +133,12 @@ class VoiceEngine(
             "stop" -> ToneGenerator.TONE_PROP_NACK
             else -> ToneGenerator.TONE_PROP_BEEP
         }
-        runCatching { toneGenerator?.startTone(tone, 75) }
+        runCatching { toneGenerator?.startTone(tone, 65) }
     }
 
     fun speak(text: String) {
         if (isQuietSuppressed() || !ttsReady) {
-            if (isSessionActive()) scheduleRestart(500L)
+            if (isSessionActive() && !pausedForBackground) scheduleRestart(650L)
             return
         }
         stopListeningInternal()
@@ -157,14 +159,14 @@ class VoiceEngine(
             }.getOrDefault(TextToSpeech.ERROR)
             if (res == TextToSpeech.ERROR) {
                 isSpeakingNow = false
-                if (isSessionActive()) scheduleRestart(600L)
+                if (isSessionActive() && !pausedForBackground) scheduleRestart(750L)
             }
-        } else if (isSessionActive()) {
-            scheduleRestart(500L)
+        } else if (isSessionActive() && !pausedForBackground) {
+            scheduleRestart(650L)
         }
     }
 
-    fun resumeSessionListening(delayMs: Long = 500L) {
+    fun resumeSessionListening(delayMs: Long = 650L) {
         mainHandler.post {
             if (isSessionActive() && !isSpeakingNow && !pausedForBackground) {
                 scheduleRestart(delayMs)
@@ -180,6 +182,11 @@ class VoiceEngine(
 
     fun resumeFromBackground() {
         pausedForBackground = false
+        consecutiveSilentCycles = 0
+        if (isSessionActive() && !isSpeakingNow) {
+            // Brief gap so MoseurWakeService releases the hardware mic cleanly before we acquire it
+            scheduleRestart(450L)
+        }
     }
 
     fun stopSpeaking() {
@@ -191,6 +198,7 @@ class VoiceEngine(
         currentLocale = locale
         stopSpeaking()
         pausedForBackground = false
+        consecutiveSilentCycles = 0
         mainHandler.removeCallbacks(restartRunnable)
         mainHandler.post { startListeningInternal(locale) }
     }
@@ -212,19 +220,13 @@ class VoiceEngine(
 
     private fun stopListeningInternal() {
         mainHandler.removeCallbacks(restartRunnable)
-        runCatching { speechRecognizer?.stopListening() }
         runCatching { speechRecognizer?.cancel() }
         isListeningNow = false
         onListeningStateChanged(false)
         onRmsLevel(0f)
     }
 
-    private fun startListeningInternal(locale: VoiceLocaleOption) {
-        if (released || pausedForBackground) return
-        if (!runCatching { SpeechRecognizer.isRecognitionAvailable(context) }.getOrDefault(false)) {
-            onVoiceError("Speech recognition unavailable on this device. Use text input.")
-            return
-        }
+    private fun ensureRecognizer(): SpeechRecognizer? {
         if (speechRecognizer == null) {
             speechRecognizer = runCatching {
                 SpeechRecognizer.createSpeechRecognizer(context.applicationContext).apply {
@@ -232,25 +234,39 @@ class VoiceEngine(
                 }
             }.getOrNull()
         }
-        if (speechRecognizer == null) {
+        return speechRecognizer
+    }
+
+    private fun startListeningInternal(locale: VoiceLocaleOption) {
+        if (released || pausedForBackground || isSpeakingNow) return
+        if (!runCatching { SpeechRecognizer.isRecognitionAvailable(context) }.getOrDefault(false)) {
+            onVoiceError("Speech recognition unavailable on this device. Use text input.")
+            return
+        }
+        val recognizer = ensureRecognizer()
+        if (recognizer == null) {
             onVoiceError("Could not initialize microphone listener.")
             return
         }
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, locale.languageTag)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, locale.languageTag)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 4)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2800L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 10000L)
         }
         runCatching {
-            speechRecognizer?.startListening(intent)
+            recognizer.startListening(intent)
             isListeningNow = true
             onListeningStateChanged(true)
         }.onFailure { e ->
             Log.w(TAG, "startListening failed", e)
             destroyRecognizer()
-            if (isSessionActive()) scheduleRestart(1200L)
+            if (isSessionActive() && !pausedForBackground) scheduleRestart(1600L)
             else onVoiceError(e.localizedMessage ?: "Microphone busy. Tap START to retry.")
         }
     }
@@ -271,7 +287,9 @@ class VoiceEngine(
             onListeningStateChanged(true)
         }
 
-        override fun onBeginningOfSpeech() {}
+        override fun onBeginningOfSpeech() {
+            consecutiveSilentCycles = 0
+        }
 
         override fun onRmsChanged(rmsdB: Float) {
             val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
@@ -286,15 +304,22 @@ class VoiceEngine(
 
         override fun onError(error: Int) {
             isListeningNow = false
-            onListeningStateChanged(false)
             onRmsLevel(0f)
 
             if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                onListeningStateChanged(false)
                 onVoiceError("Microphone permission required.")
                 return
             }
 
             val isSilent = error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+            if (isSilent) {
+                consecutiveSilentCycles++
+            } else {
+                onListeningStateChanged(false)
+            }
+
+            // Only recreate recognizer on hard errors to prevent rapid mic flapping/stutter
             if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
                 error == SpeechRecognizer.ERROR_CLIENT ||
                 error == SpeechRecognizer.ERROR_SERVER
@@ -303,28 +328,39 @@ class VoiceEngine(
             }
 
             if (isSessionActive() && !pausedForBackground && !isSpeakingNow) {
-                scheduleRestart(if (isSilent) 850L else 1400L)
+                val delay = when {
+                    isSilent -> (1050L + consecutiveSilentCycles * 200L).coerceAtMost(2200L)
+                    error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 2200L
+                    else -> 1600L
+                }
+                scheduleRestart(delay)
             } else if (!isSilent && error != SpeechRecognizer.ERROR_CLIENT) {
+                onListeningStateChanged(false)
                 val msg = when (error) {
                     SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Voice network timeout."
                     SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Microphone busy. Tap START again."
                     else -> "Voice listener paused (code $error)."
                 }
                 onVoiceError(msg)
+            } else {
+                onListeningStateChanged(false)
             }
         }
 
         override fun onResults(results: Bundle?) {
             isListeningNow = false
-            onListeningStateChanged(false)
+            consecutiveSilentCycles = 0
             onRmsLevel(0f)
             val best = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 ?.firstOrNull { it.isNotBlank() }
                 .orEmpty()
             if (best.isNotBlank()) {
+                onListeningStateChanged(false)
                 onFinalTranscript(best)
-            } else if (isSessionActive()) {
-                scheduleRestart(600L)
+            } else if (isSessionActive() && !pausedForBackground) {
+                scheduleRestart(900L)
+            } else {
+                onListeningStateChanged(false)
             }
         }
 

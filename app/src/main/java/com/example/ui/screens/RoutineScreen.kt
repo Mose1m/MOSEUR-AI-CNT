@@ -148,7 +148,9 @@ fun RoutineScreen(
                         subtitle = "Use Firebase Gemini OR plug in your own OpenRouter / Groq / OpenAI-compatible key (like ITACHI)"
                     )
                     Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         listOf("FIREBASE_GEMINI" to "Firebase Gemini", "OPENAI_COMPAT" to "OpenRouter / Groq API").forEach { (id, label) ->
@@ -160,17 +162,44 @@ fun RoutineScreen(
                         }
                     }
                     if (settings.aiProvider == "OPENAI_COMPAT") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    onUpdateSettings {
+                                        it.copy(
+                                            customAiEndpoint = "https://api.groq.com/openai/v1",
+                                            customAiModel = "llama-3.3-70b-versatile"
+                                        )
+                                    }
+                                }
+                            ) { Text("Preset: Groq (Free & Fast)") }
+                            OutlinedButton(
+                                onClick = {
+                                    onUpdateSettings {
+                                        it.copy(
+                                            customAiEndpoint = "https://openrouter.ai/api/v1",
+                                            customAiModel = "meta-llama/llama-3.3-70b-instruct:free"
+                                        )
+                                    }
+                                }
+                            ) { Text("Preset: OpenRouter Free") }
+                        }
                         OutlinedTextField(
                             value = settings.customAiEndpoint,
                             onValueChange = { v -> onUpdateSettings { it.copy(customAiEndpoint = v) } },
-                            label = { Text("Base URL (e.g. https://openrouter.ai/api/v1 or https://api.groq.com/openai/v1)") },
+                            label = { Text("Base URL (Groq or OpenRouter)") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedTextField(
                             value = settings.customAiModel,
                             onValueChange = { v -> onUpdateSettings { it.copy(customAiModel = v) } },
-                            label = { Text("Model ID (e.g. llama-3.3-70b-versatile or openai/gpt-4o-mini)") },
+                            label = { Text("Model ID (e.g. llama-3.3-70b-versatile)") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )

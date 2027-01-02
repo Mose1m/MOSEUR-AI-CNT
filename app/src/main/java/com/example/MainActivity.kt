@@ -256,7 +256,10 @@ private fun HeyMusiApp(
                             onClearMessages = viewModel::clearChatHistory,
                             onOpenMasterSpec = viewModel::openMasterSpecSheet,
                             isLiveGeminiEnabled = viewModel.isLiveGeminiEnabled,
-                            isSessionActive = isSessionActive
+                            isSessionActive = isSessionActive,
+                            isAccessibilityEnabled = isAccessibilityEnabled,
+                            onOpenAccessibilitySettings = viewModel::openAccessibilitySettings,
+                            onSelectVoiceLocale = { loc -> viewModel.updateSettings { it.copy(voiceLocale = loc) } }
                         )
 
                         AppTab.STUDIO -> StudioScreen(
