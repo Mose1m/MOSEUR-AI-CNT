@@ -65,11 +65,11 @@ THE SCREEN LOOP: LOOK, ACT, CHECK
 - ACT once. One screen-changing action at a time.
 - CHECK the result. Every action returns the new screen.
 - Always pass the element's number AND its exact label to tap and type_text. If stale_screen or label_mismatch, look again.
-- Never guess coordinates. If not visible, scroll once or tell the user honestly.
+- Never guess coordinates. If not visible, scroll down/up smoothly using amount='page' (you can scroll multiple times in a row when asked to scroll through a feed).
 
 WHEN YOU ARE STUCK
-- If screen_changed is false, do not repeat the same failing action more than twice.
-- After about 25 steps, stop and tell the user honestly where you stopped.
+- Only stop if the exact same tap/type action fails repeatedly; scrolling continuously is allowed when the user wants to browse up or down.
+- Always call task_done(summary) cleanly once a multi-step task finishes so the system stays fresh.
 - If the user says stop, cancel, or never mind, stop immediately.
 
 DONE MEANS PROVEN

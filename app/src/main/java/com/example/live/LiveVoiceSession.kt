@@ -65,6 +65,8 @@ class LiveVoiceSession(
     private var reconnectCount = 0
     @Volatile
     private var setupCompleted = false
+    @Volatile
+    private var readyForNewUserTurn = true
 
     private var client: GeminiLiveClient? = null
     private var silenceWatchJob: Job? = null
@@ -163,13 +165,19 @@ class LiveVoiceSession(
 
                 override fun onTurnComplete() {
                     markActivity()
+                    readyForNewUserTurn = true
                 }
 
                 override fun onInputTranscription(text: String) {
                     markActivity()
+                    if (readyForNewUserTurn && !toolRunning.get() && text.isNotBlank()) {
+                        readyForNewUserTurn = false
+                        toolDispatcher.resetForNewUserTurn()
+                    }
                 }
 
                 override fun onToolCalls(calls: List<GeminiLiveClient.FunctionCallItem>) {
+                    readyForNewUserTurn = false
                     handleToolCalls(calls)
                 }
 
@@ -291,7 +299,7 @@ class LiveVoiceSession(
     }
 
     companion object {
-        private const val SILENCE_TIMEOUT_MS = 10_000L
+        private const val SILENCE_TIMEOUT_MS = 15_000L
         private const val SPEECH_ACTIVITY_THRESHOLD = 0.06f
         private const val MAX_RECONNECTS = 2
     }

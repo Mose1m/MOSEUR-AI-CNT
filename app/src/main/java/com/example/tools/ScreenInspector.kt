@@ -8,6 +8,8 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
+import android.os.Looper
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import com.example.service.JarvisAccessibilityService
@@ -15,6 +17,8 @@ import com.google.gson.JsonObject
 import java.security.MessageDigest
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 
 /**
  * Inspects and acts on the foreground screen using JarvisAccessibilityService's HandlerThread.
@@ -81,16 +85,21 @@ class ScreenInspector(private val context: Context) {
         if (BlockedApps.isBlockedAppOrPackage(current.packageName, current.appName)) {
             return errorJson("blocked_app", "Sensitive app is blocked.")
         }
-        if (current.signature != prev.signature) {
-            lastSnapshot = current
-            return errorJson("stale_screen", "Screen changed since last inspect; read the new list.")
-        }
 
-        val target = prev.elements.getOrNull(number - 1)
-            ?: return errorJson("stale_screen", "Element [$number] does not exist.")
-
-        if (!labelsMatch(target.label, label)) {
-            return errorJson("label_mismatch", "Element [$number] is '${target.label}', not '$label'.")
+        val prevTarget = prev.elements.getOrNull(number - 1)
+        val target = when {
+            current.signature == prev.signature && prevTarget != null -> {
+                if (!labelsMatch(prevTarget.label, label)) {
+                    return errorJson("label_mismatch", "Element [$number] is '${prevTarget.label}', not '$label'.")
+                }
+                prevTarget
+            }
+            else -> {
+                // On live dynamic screens (video timers, chats, feeds), re-find the element on the fresh screen.
+                lastSnapshot = current
+                findFreshElement(current.elements, number, label)
+                    ?: return errorJson("stale_screen", "Screen changed and '$label' is no longer visible; read the new list.")
+            }
         }
 
         if (BlockedApps.isRiskyTapLabel(target.label) && !userConfirmed) {
@@ -101,15 +110,13 @@ class ScreenInspector(private val context: Context) {
         }
 
         val longPress = mode.equals("long_press", ignoreCase = true)
-        val acted = runOnServiceThread(service) {
-            performTapOnNode(service, target, longPress)
-        } ?: false
+        val acted = performTapWithGestureWait(service, target, longPress)
 
         if (!acted) {
             return errorJson("tap_failed", "Could not tap '${target.label}'.")
         }
 
-        return settleAndRespond(service, prev.signature)
+        return settleAndRespond(service, current.signature)
     }
 
     fun typeText(
@@ -131,16 +138,20 @@ class ScreenInspector(private val context: Context) {
         if (BlockedApps.isBlockedAppOrPackage(current.packageName, current.appName)) {
             return errorJson("blocked_app", "Sensitive app is blocked.")
         }
-        if (current.signature != prev.signature) {
-            lastSnapshot = current
-            return errorJson("stale_screen", "Screen changed since last inspect.")
-        }
 
-        val target = prev.elements.getOrNull(number - 1)
-            ?: return errorJson("stale_screen", "Element [$number] does not exist.")
-
-        if (!labelsMatch(target.label, label)) {
-            return errorJson("label_mismatch", "Element [$number] is '${target.label}', not '$label'.")
+        val prevTarget = prev.elements.getOrNull(number - 1)
+        val target = when {
+            current.signature == prev.signature && prevTarget != null -> {
+                if (!labelsMatch(prevTarget.label, label)) {
+                    return errorJson("label_mismatch", "Element [$number] is '${prevTarget.label}', not '$label'.")
+                }
+                prevTarget
+            }
+            else -> {
+                lastSnapshot = current
+                findFreshElement(current.elements, number, label, preferEditable = true)
+                    ?: return errorJson("stale_screen", "Screen changed and field '$label' is no longer visible.")
+            }
         }
 
         if (BlockedApps.isSensitiveTextInput(target.isPassword, target.label, text)) {
@@ -155,7 +166,7 @@ class ScreenInspector(private val context: Context) {
             return errorJson("type_failed", "Could not type into '${target.label}'.")
         }
 
-        return settleAndRespond(service, prev.signature)
+        return settleAndRespond(service, current.signature)
     }
 
     fun scroll(direction: String, amount: String): JsonObject {
@@ -169,12 +180,48 @@ class ScreenInspector(private val context: Context) {
             return errorJson("blocked_app", "Sensitive app is blocked.")
         }
 
-        val acted = runOnServiceThread(service) {
-            performScroll(service, direction.lowercase(), amount.lowercase())
-        } ?: false
+        val dir = direction.lowercase().trim().ifBlank { "down" }
+        val amt = amount.lowercase().trim().ifBlank { "page" }
 
-        if (!acted) {
-            return errorJson("scroll_failed", "Nothing scrollable in direction $direction.")
+        // First try the best axis-matched scrollable container node if not forcing a full-page swipe
+        val scrollBounds = runOnServiceThread(service) {
+            val root = resolveBestRoot(service) ?: return@runOnServiceThread null
+            val targetNode = findBestScrollable(root, dir)
+            val rect = Rect()
+            if (targetNode != null) {
+                targetNode.getBoundsInScreen(rect)
+            }
+            val forward = dir == "down" || dir == "right"
+            val actionId = if (forward) {
+                AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+            } else {
+                AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+            }
+            val nodeScrolled = if (targetNode != null && amt != "page") {
+                val supports = targetNode.actionList.any { it.id == actionId }
+                supports && targetNode.performAction(actionId)
+            } else {
+                false
+            }
+            Triple(nodeScrolled, if (targetNode != null && rect.width() > 60 && rect.height() > 60) rect else null, targetNode != null)
+        }
+
+        val nodeActionReportedOk = scrollBounds?.first ?: false
+        val targetRect = scrollBounds?.second
+
+        // If node scroll was used, verify the screen actually moved; if not, fall back to a real swipe gesture!
+        if (nodeActionReportedOk) {
+            val afterNode = settleAndRespond(service, pre.signature)
+            val changed = afterNode.get("screen_changed")?.asBoolean ?: false
+            if (changed) {
+                return afterNode
+            }
+        }
+
+        // Real smooth finger swipe gesture — works reliably across feeds, Shorts/Reels, WebViews, Compose, and Settings.
+        val swiped = performSwipeGesture(service, dir, amt, targetRect)
+        if (!swiped && !nodeActionReportedOk) {
+            return errorJson("scroll_failed", "Could not scroll $dir on this screen.")
         }
 
         return settleAndRespond(service, pre.signature)
@@ -277,12 +324,10 @@ class ScreenInspector(private val context: Context) {
     }
 
     private fun captureSnapshot(service: JarvisAccessibilityService): ScreenSnapshot? {
-        val root = service.rootInActiveWindow ?: return null
+        val root = resolveBestRoot(service) ?: return null
         val pkg = root.packageName?.toString().orEmpty()
         val appName = resolveAppLabel(pkg)
-        val metrics = context.resources.displayMetrics
-        val screenW = metrics.widthPixels.coerceAtLeast(1)
-        val screenH = metrics.heightPixels.coerceAtLeast(1)
+        val (screenW, screenH) = getRealScreenSize()
 
         var keyboardOpen = false
         runCatching {
@@ -392,38 +437,41 @@ class ScreenInspector(private val context: Context) {
         )
     }
 
-    private fun performTapOnNode(
+    private fun performTapWithGestureWait(
         service: JarvisAccessibilityService,
         target: InspectedElement,
         longPress: Boolean
     ): Boolean {
-        val root = service.rootInActiveWindow ?: return false
-        val node = findBestMatchingNode(root, target)
-        val actionId = if (longPress) {
-            AccessibilityNodeInfo.ACTION_LONG_CLICK
-        } else {
-            AccessibilityNodeInfo.ACTION_CLICK
-        }
-        // Walk up to nearest clickable parent if the leaf node itself is not clickable.
-        var cursor: AccessibilityNodeInfo? = node
-        var hops = 0
-        while (cursor != null && hops < 4) {
-            if (cursor.performAction(actionId)) {
-                return true
+        val nodeActed = runOnServiceThread(service) {
+            val root = resolveBestRoot(service) ?: return@runOnServiceThread false
+            val node = findBestMatchingNode(root, target)
+            val actionId = if (longPress) {
+                AccessibilityNodeInfo.ACTION_LONG_CLICK
+            } else {
+                AccessibilityNodeInfo.ACTION_CLICK
             }
-            cursor = cursor.parent
-            hops++
-        }
-        // Fallback: dispatch tap gesture at element center if node action returned false.
+            // Walk up to nearest clickable parent if the leaf node itself is not clickable.
+            var cursor: AccessibilityNodeInfo? = node
+            var hops = 0
+            while (cursor != null && hops < 5) {
+                if (cursor.performAction(actionId)) {
+                    return@runOnServiceThread true
+                }
+                cursor = cursor.parent
+                hops++
+            }
+            false
+        } ?: false
+
+        if (nodeActed) return true
+
+        // Fallback: dispatch tap gesture at element center and wait for completion callback.
         val cx = target.bounds.centerX().toFloat()
         val cy = target.bounds.centerY().toFloat()
         if (cx <= 0f || cy <= 0f) return false
         val path = Path().apply { moveTo(cx, cy) }
-        val duration = if (longPress) 550L else 60L
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0L, duration))
-            .build()
-        return service.dispatchGesture(gesture, null, null)
+        val duration = if (longPress) 550L else 70L
+        return dispatchGestureSync(service, path, duration)
     }
 
     private fun performTypeOnNode(
@@ -433,7 +481,7 @@ class ScreenInspector(private val context: Context) {
         submit: Boolean,
         clearFirst: Boolean
     ): Boolean {
-        val root = service.rootInActiveWindow ?: return false
+        val root = resolveBestRoot(service) ?: return false
         val node = findBestMatchingNode(root, target, preferEditable = true) ?: return false
 
         node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
@@ -457,41 +505,105 @@ class ScreenInspector(private val context: Context) {
         return typed
     }
 
-    private fun performScroll(
+    private fun performSwipeGesture(
         service: JarvisAccessibilityService,
         direction: String,
-        amount: String
+        amount: String,
+        regionRect: Rect?
     ): Boolean {
-        val root = service.rootInActiveWindow ?: return false
-        val scrollable = findFirstScrollable(root)
-        val forward = direction == "down" || direction == "right"
-        if (scrollable != null && amount != "page") {
-            val action = if (forward) {
-                AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
-            } else {
-                AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-            }
-            if (scrollable.performAction(action)) return true
+        val (fullW, fullH) = getRealScreenSize()
+        val left = (regionRect?.left ?: 0).coerceIn(0, fullW - 20)
+        val right = (regionRect?.right ?: fullW).coerceIn(left + 20, fullW)
+        val top = (regionRect?.top ?: (fullH * 0.12f).toInt()).coerceIn(0, fullH - 40)
+        val bottom = (regionRect?.bottom ?: (fullH * 0.90f).toInt()).coerceIn(top + 40, fullH)
+
+        val rw = (right - left).toFloat()
+        val rh = (bottom - top).toFloat()
+        val cx = left + rw * 0.5f
+        val cy = top + rh * 0.5f
+
+        val isPage = amount == "page"
+        val startFrac = if (isPage) 0.78f else 0.68f
+        val endFrac = if (isPage) 0.22f else 0.34f
+        val durationMs = if (isPage) 360L else 280L
+
+        val (sx, sy, ex, ey) = when (direction) {
+            // Scroll UP -> reveal content ABOVE -> drag finger from TOP toward BOTTOM
+            "up" -> listOf(
+                cx,
+                top + rh * endFrac,
+                cx,
+                top + rh * startFrac
+            )
+            // Scroll LEFT -> reveal content to the LEFT -> drag finger from LEFT toward RIGHT
+            "left" -> listOf(
+                left + rw * 0.18f,
+                cy,
+                left + rw * (if (isPage) 0.84f else 0.66f),
+                cy
+            )
+            // Scroll RIGHT -> reveal content to the RIGHT -> drag finger from RIGHT toward LEFT
+            "right" -> listOf(
+                left + rw * 0.82f,
+                cy,
+                left + rw * (if (isPage) 0.16f else 0.34f),
+                cy
+            )
+            // Scroll DOWN (default) -> reveal content BELOW -> drag finger from BOTTOM toward TOP
+            else -> listOf(
+                cx,
+                top + rh * startFrac,
+                cx,
+                top + rh * endFrac
+            )
         }
 
-        val metrics = context.resources.displayMetrics
-        val w = metrics.widthPixels.toFloat()
-        val h = metrics.heightPixels.toFloat()
-        val frac = if (amount == "page") 0.65f else 0.40f
-        val (sx, sy, ex, ey) = when (direction) {
-            "up" -> listOf(w * 0.5f, h * 0.35f, w * 0.5f, h * (0.35f + frac))
-            "left" -> listOf(w * 0.25f, h * 0.5f, w * (0.25f + frac), h * 0.5f)
-            "right" -> listOf(w * 0.75f, h * 0.5f, w * (0.75f - frac), h * 0.5f)
-            else -> listOf(w * 0.5f, h * 0.7f, w * 0.5f, h * (0.7f - frac))
-        }
+        val safeMinX = (fullW * 0.04f)
+        val safeMaxX = (fullW * 0.96f)
+        val safeMinY = (fullH * 0.08f)
+        val safeMaxY = (fullH * 0.90f)
+
         val path = Path().apply {
-            moveTo(sx, sy)
-            lineTo(ex.coerceIn(10f, w - 10f), ey.coerceIn(10f, h - 10f))
+            moveTo(sx.coerceIn(safeMinX, safeMaxX), sy.coerceIn(safeMinY, safeMaxY))
+            lineTo(ex.coerceIn(safeMinX, safeMaxX), ey.coerceIn(safeMinY, safeMaxY))
         }
+        return dispatchGestureSync(service, path, durationMs)
+    }
+
+    private fun dispatchGestureSync(
+        service: JarvisAccessibilityService,
+        path: Path,
+        durationMs: Long
+    ): Boolean {
         val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0L, 260L))
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, durationMs.coerceAtLeast(40L)))
             .build()
-        return service.dispatchGesture(gesture, null, null)
+
+        val latch = CountDownLatch(1)
+        val completed = AtomicBoolean(false)
+        val mainHandler = Handler(Looper.getMainLooper())
+
+        val dispatched = runCatching {
+            service.dispatchGesture(
+                gesture,
+                object : AccessibilityService.GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) {
+                        completed.set(true)
+                        latch.countDown()
+                    }
+
+                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                        completed.set(false)
+                        latch.countDown()
+                    }
+                },
+                mainHandler
+            )
+        }.getOrDefault(false)
+
+        if (!dispatched) return false
+        latch.await(durationMs + 700L, TimeUnit.MILLISECONDS)
+        return completed.get()
     }
 
     /**
@@ -536,14 +648,106 @@ class ScreenInspector(private val context: Context) {
         return best
     }
 
-    private fun findFirstScrollable(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
-        if (node == null) return null
-        if (node.isScrollable && node.isVisibleToUser) return node
-        for (i in 0 until node.childCount) {
-            val found = findFirstScrollable(node.getChild(i))
-            if (found != null) return found
+    /**
+     * Finds the best scrollable container matching the requested scroll axis (ignores small
+     * horizontal tab/chip rows when scrolling vertically, and vice versa).
+     */
+    private fun findBestScrollable(
+        root: AccessibilityNodeInfo?,
+        direction: String
+    ): AccessibilityNodeInfo? {
+        if (root == null) return null
+        val vertical = direction == "up" || direction == "down"
+        val (fullW, fullH) = getRealScreenSize()
+
+        var bestNode: AccessibilityNodeInfo? = null
+        var bestScore = Long.MIN_VALUE
+
+        fun walk(node: AccessibilityNodeInfo?) {
+            if (node == null) return
+            if (node.isScrollable && node.isVisibleToUser) {
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                val w = r.width().coerceAtLeast(0)
+                val h = r.height().coerceAtLeast(0)
+                if (w > 40 && h > 40) {
+                    val area = w.toLong() * h.toLong()
+                    val axisMatch = if (vertical) h >= (w * 0.6f) else w >= (h * 0.8f)
+                    val largeEnough = if (vertical) h >= fullH * 0.25f else w >= fullW * 0.35f
+                    var score = area
+                    if (axisMatch) score += 10_000_000L
+                    if (largeEnough) score += 5_000_000L
+                    if (score > bestScore) {
+                        bestScore = score
+                        bestNode = node
+                    }
+                }
+            }
+            for (i in 0 until node.childCount) {
+                walk(node.getChild(i))
+            }
         }
-        return null
+
+        walk(root)
+        return bestNode
+    }
+
+    private fun resolveBestRoot(service: JarvisAccessibilityService): AccessibilityNodeInfo? {
+        val active = service.rootInActiveWindow
+        if (active != null && active.childCount > 0) return active
+
+        var bestAppRoot: AccessibilityNodeInfo? = null
+        var bestArea = -1L
+        runCatching {
+            for (window in service.windows) {
+                if (window.type == AccessibilityWindowInfo.TYPE_APPLICATION) {
+                    val root = window.root ?: continue
+                    val rect = Rect()
+                    window.getBoundsInScreen(rect)
+                    val area = rect.width().toLong() * rect.height().toLong()
+                    if (area > bestArea) {
+                        bestArea = area
+                        bestAppRoot = root
+                    }
+                }
+            }
+        }
+        return bestAppRoot ?: active
+    }
+
+    private fun getRealScreenSize(): Pair<Int, Int> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                val wm = context.getSystemService(WindowManager::class.java)
+                val bounds = wm.currentWindowMetrics.bounds
+                bounds.width().coerceAtLeast(1) to bounds.height().coerceAtLeast(1)
+            }.getOrElse {
+                val m = context.resources.displayMetrics
+                m.widthPixels.coerceAtLeast(1) to m.heightPixels.coerceAtLeast(1)
+            }
+        } else {
+            val m = context.resources.displayMetrics
+            m.widthPixels.coerceAtLeast(1) to m.heightPixels.coerceAtLeast(1)
+        }
+    }
+
+    private fun findFreshElement(
+        elements: List<InspectedElement>,
+        preferredIndex: Int,
+        label: String,
+        preferEditable: Boolean = false
+    ): InspectedElement? {
+        elements.getOrNull(preferredIndex - 1)?.let { el ->
+            if (labelsMatch(el.label, label)) return el
+        }
+        val candidates = elements.filter { labelsMatch(it.label, label) }
+        if (candidates.isEmpty()) return null
+        return candidates.minByOrNull { el ->
+            var penalty = abs(el.index - preferredIndex)
+            if (preferEditable && !el.isEditable) penalty += 100
+            if (!preferEditable && !el.isClickable) penalty += 10
+            penalty
+        }
     }
 
     private fun <T> runOnServiceThread(
@@ -602,7 +806,11 @@ class ScreenInspector(private val context: Context) {
     }
 
     private fun labelsMatch(expected: String, provided: String): Boolean {
-        return expected.trim().equals(provided.trim(), ignoreCase = true)
+        val a = expected.trim().replace(Regex("""\s+"""), " ").lowercase()
+        val b = provided.trim().replace(Regex("""\s+"""), " ").lowercase()
+        if (a.isEmpty() || b.isEmpty()) return a == b
+        if (a == b) return true
+        return a.length >= 3 && b.length >= 3 && (a.contains(b) || b.contains(a))
     }
 
     private fun inferRole(
@@ -668,6 +876,6 @@ class ScreenInspector(private val context: Context) {
     }
 
     companion object {
-        private const val MAX_ELEMENTS = 60
+        private const val MAX_ELEMENTS = 80
     }
 }

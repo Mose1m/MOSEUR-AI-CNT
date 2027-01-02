@@ -11,8 +11,9 @@ import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Dispatches all MOSEUR tools with safety guards, 25-step budget, 3-repeat stuck check,
- * 5s timeout, cancel flag, and a 50-entry in-memory audit log (never logging typed text or keys).
+ * Dispatches all MOSEUR tools with safety guards, generous per-command step budget
+ * (auto-reset on every new user voice turn), smart repeat detection (never blocks continuous
+ * scrolling), 8s timeout, cancel flag, and a 50-entry in-memory audit log.
  */
 class ToolDispatcher(
     context: Context,
@@ -26,13 +27,27 @@ class ToolDispatcher(
     private val executor = Executors.newSingleThreadExecutor()
 
     private val cancelled = AtomicBoolean(false)
+    @Volatile
     private var stepsUsed = 0
+    @Volatile
     private var lastActionSignature = ""
+    @Volatile
     private var repeatCount = 0
 
     private val auditLog = ArrayDeque<AuditEntry>(MAX_AUDIT_ENTRIES)
 
     fun resetTaskState() {
+        cancelled.set(false)
+        stepsUsed = 0
+        lastActionSignature = ""
+        repeatCount = 0
+    }
+
+    /**
+     * Resets only the step counter and repeat tracker when the user begins a new command
+     * so continuous hands-free conversations never hit a permanent "task limit reached" wall.
+     */
+    fun resetForNewUserTurn() {
         cancelled.set(false)
         stepsUsed = 0
         lastActionSignature = ""
@@ -55,28 +70,35 @@ class ToolDispatcher(
             return recordAndReturn(name, fail("cancelled", "Stopped by user."))
         }
 
-        if (name != "task_done" && stepsUsed >= MAX_STEPS) {
+        val countsAgainstBudget = name !in NON_BUDGET_TOOLS
+        if (countsAgainstBudget && stepsUsed >= MAX_STEPS) {
             return recordAndReturn(
                 name,
-                fail("step_limit", "Reached the 25-step task budget. Tell the user where you stopped.")
+                fail("step_limit", "Reached the $MAX_STEPS-action limit for this single command. Ask the user to continue if needed.")
             )
         }
 
         val actionSig = buildRepeatSignature(name, args)
-        if (actionSig == lastActionSignature && name != "wait" && name != "inspect_screen") {
-            repeatCount++
-            if (repeatCount >= 3) {
-                return recordAndReturn(
-                    name,
-                    fail("stuck", "Repeated the same action 3 times. Try something else or ask the user.")
-                )
+        val allowConsecutiveRepeats = name in REPEATABLE_TOOLS
+        if (!allowConsecutiveRepeats) {
+            if (actionSig == lastActionSignature) {
+                repeatCount++
+                if (repeatCount >= MAX_IDENTICAL_REPEATS) {
+                    return recordAndReturn(
+                        name,
+                        fail("stuck", "Repeated the same action $MAX_IDENTICAL_REPEATS times. Try a different approach or ask the user.")
+                    )
+                }
+            } else {
+                lastActionSignature = actionSig
+                repeatCount = 1
             }
         } else {
             lastActionSignature = actionSig
             repeatCount = 1
         }
 
-        if (name != "task_done") {
+        if (countsAgainstBudget) {
             stepsUsed++
         }
 
@@ -85,7 +107,7 @@ class ToolDispatcher(
             future.get(TOOL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         } catch (_: TimeoutException) {
             future.cancel(true)
-            fail("timeout", "Tool '$name' timed out after 5 seconds.")
+            fail("timeout", "Tool '$name' timed out after ${TOOL_TIMEOUT_SECONDS}s.")
         } catch (t: Throwable) {
             fail("tool_error", t.message ?: "Tool execution failed.")
         }
@@ -113,7 +135,7 @@ class ToolDispatcher(
             )
             "scroll" -> screenInspector.scroll(
                 direction = args.str("direction", "down"),
-                amount = args.str("amount", "step")
+                amount = args.str("amount", "page")
             )
             "press_key" -> screenInspector.pressKey(args.str("key"))
             "wait" -> screenInspector.waitAndInspect(args.long("ms", 800L))
@@ -200,8 +222,27 @@ class ToolDispatcher(
     }
 
     companion object {
-        private const val MAX_STEPS = 25
-        private const val TOOL_TIMEOUT_SECONDS = 5L
+        private const val MAX_STEPS = 60
+        private const val MAX_IDENTICAL_REPEATS = 4
+        private const val TOOL_TIMEOUT_SECONDS = 8L
         private const val MAX_AUDIT_ENTRIES = 50
+
+        private val NON_BUDGET_TOOLS = setOf(
+            "task_done",
+            "inspect_screen",
+            "wait",
+            "media_control",
+            "set_volume",
+            "set_flashlight"
+        )
+
+        private val REPEATABLE_TOOLS = setOf(
+            "wait",
+            "inspect_screen",
+            "scroll",
+            "press_key",
+            "media_control",
+            "set_volume"
+        )
     }
 }
