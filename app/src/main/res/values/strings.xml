@@ -1,5 +1,8 @@
 <resources>
     <string name="app_name">Hey Moseur</string>
+    <string name="accessibility_service_description">Lets Hey Moseur read on-screen elements and perform taps, text entry, and scrolling when you ask for phone control.</string>
+    <string name="cd_orb_trigger">Hey Moseur voice orb</string>
+    <string name="cd_settings">Open settings</string>
     <string name="tagline">Autonomous Mobile Intelligence</string>
     <string name="cd_optical_core">Hey Moseur optical core voice trigger</string>
     <string name="cd_emergency_stop">Emergency stop all voice and tasks</string>
@@ -8,6 +11,5 @@
     <string name="cd_speak_response">Play spoken response</string>
     <string name="cd_copy_spec">Copy mobile master prompt</string>
     <string name="cd_share_spec">Share mobile master prompt</string>
-    <string name="ai_firebase_notice">Powered by live Gemini AI via Firebase AI Logic.</string>
-    <string name="accessibility_service_description">Allows Hey Moseur to perform hands-free device control (opening chats, typing and sending messages in WhatsApp/WhatsApp Business, reading visible screen text, scrolling, tapping buttons, Home, Back, Recents, Notifications, Quick Settings, Screenshot, and Lock Screen) strictly when you ask by voice.</string>
+    <string name="ai_firebase_notice">Powered by live Gemini AI.</string>
 </resources>

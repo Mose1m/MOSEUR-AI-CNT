@@ -68,6 +68,9 @@ android {
     includeInApk = false
     includeInBundle = true
   }
+  androidResources {
+    noCompress += listOf("mdl", "fst", "int", "stats", "dubm", "ie", "mat", "conf")
+  }
 }
 
 // Configure the Secrets Gradle Plugin to use .env and .env.example files
@@ -121,6 +124,10 @@ dependencies {
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
+  implementation("androidx.security:security-crypto:1.1.0-alpha06")
+  implementation("com.google.code.gson:gson:2.11.0")
+  implementation("com.alphacephei:vosk-android:0.3.75@aar")
+  implementation("net.java.dev.jna:jna:5.18.1@aar")
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)
